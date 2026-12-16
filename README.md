@@ -26,6 +26,13 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 - **Épingles** classées par catégorie (indices de combustion, carbonisation, fusion, électrique, sources, prélèvements…) avec commentaire, photos de détail et **croquis** dessiné sur la vue ou sur fond quadrillé.
 - **Relevé de pièce depuis la photo** : on clique les angles au pied des murs ; la hauteur de l'appareil donne l'échelle (distance = h / tan(angle sous l'horizon)). Option angles droits, hauteur sous plafond mesurée sur un angle mur/plafond. La pièce et ses murs sont créés sur le plan, à leur place.
 - **Superposition de la maquette** sur la photo pour contrôler le calage.
+- **Calage sur la maquette** : les angles des murs (pied en cyan, tête en violet) et les **repères** (losanges jaunes posés sur le plan) apparaissent sur la photo ; on les glisse sur les vrais angles. 1 point cale l'orientation, 2 la position, 3 et plus la hauteur de l'appareil (écart affiché en degrés pour chaque point). Toutes les photos calées sur la même maquette sont de fait calées entre elles.
+- **Photo comparée** : seconde photo au même point (avant / après déblaiement…), fondu et alignement.
+
+### Indices et photos d'expertise
+- Indices posés **sur la photo 360°** ou **directement sur la maquette 3D** (murs, sols, volumes), numérotation commune.
+- Les indices de la maquette apparaissent aussi dans chaque photo 360° calée, et inversement.
+- **Photos d'expertise** jointes à chaque indice (glisser-déposer), visionneuse plein écran avec légende par photo ; légendes reprises dans les figures du rapport.
 
 ### Rapport (fenêtre séparée, 2e écran)
 - Trame pré-remplie suivant la méthode scientifique de la NFPA 921 : introduction, méthodologie, informations préalables, constatations, analyse (zone d'origine, hypothèses, test), conclusion, annexes.
@@ -56,10 +63,16 @@ HTML/CSS/JavaScript sans étape de compilation. Bibliothèques chargées par CDN
 | `js/pano.js` | Visionneuse 360°, épingles, relevé de pièce |
 | `js/sketch.js` | Croquis / schémas |
 | `js/rapport.js` | Rapport, numérotation, bibliographie |
-| `js/model.js`, `js/db.js` | Modèle de données, stockage local, export |
+| `js/model.js` | Modèle de données, migration, export .rcci |
+| `js/backend.js`, `js/db.js` | Accès aux données (local aujourd'hui, plateforme demain) |
+
+## Vers une plateforme commune
+
+L'architecture est prête pour des comptes enquêteurs et un partage entre services : voir [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Pistes d'évolution
 - Plusieurs niveaux (étages, combles, toiture effondrée).
+- Véhicules et modèles complexes ; dessin 3D directement dans la vue 360°.
 - Calage photo par points de fuite (calcul automatique de la caméra).
 - Import de nuages de points / maillages de photogrammétrie (OBJ, PLY, glTF).
 - Export Word / ODT du rapport.

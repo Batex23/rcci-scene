@@ -1,24 +1,111 @@
-// Visionneuse 360° (équirectangulaire) avec épingles, navigation entre points
-// et « relevé de pièce » : on clique les angles au sol sur la photo, la hauteur
-// de l'appareil donne l'échelle → les volumes de la pièce sont reconstruits.
+// Visionneuse 360° (équirectangulaire)
+// - épingles (indices) posées sur la photo ; indices de la maquette et repères projetés
+// - relevé de pièce : angles au sol cliqués → volumes reconstruits (échelle = hauteur de l'appareil)
+// - calage : on glisse les angles de la maquette sur la photo → position, orientation et hauteur calculées
+// - photo comparée (avant / après déblaiement…) en fondu, au même point de vue
 import * as THREE from 'three';
 import { blobURL } from './db.js';
 import { dist } from './model.js';
 import { pinColor } from './view3d.js';
 
-// Direction (repère monde : x, y = haut, z = y du plan) pour une longitude/latitude de la photo
+// Direction monde (x, y = haut, z = y du plan) pour une longitude/latitude de la photo
 export function panoDir(lon, lat, yaw = 0) {
   const t = yaw + lon;
   return new THREE.Vector3(Math.cos(t) * Math.cos(lat), Math.sin(lat), Math.sin(t) * Math.cos(lat));
 }
+// Point du monde {x, y (plan), z (hauteur)} → longitude/latitude dans la photo d'un point de vue
+export function worldToLonLat(pose, W) {
+  const dx = W.x - pose.x, dz = W.y - pose.y, dy = W.z - pose.camHeight;
+  const c = Math.cos(-pose.yaw), s = Math.sin(-pose.yaw);
+  const lx = dx * c - dz * s, lz = dx * s + dz * c;
+  return { lon: Math.atan2(lz, lx), lat: Math.atan2(dy, Math.hypot(lx, lz)), d: Math.hypot(lx, lz, dy) };
+}
+const unit = (lon, lat) => [Math.cos(lon) * Math.cos(lat), Math.sin(lat), Math.sin(lon) * Math.cos(lat)];
+const angErr = (a, b) => { const u = unit(a.lon, a.lat), v = unit(b.lon, b.lat); return Math.acos(Math.max(-1, Math.min(1, u[0] * v[0] + u[1] * v[1] + u[2] * v[2]))); };
+
+// Points d'appui proposés pour le calage : angles des murs (pied et tête) + repères
+export function calibCandidates(p) {
+  const out = new Map();
+  const k = (v) => Math.round(v * 100) / 100;
+  for (const w of p.walls) for (const e of [w.a, w.b]) for (const z of [0, w.height]) {
+    const key = `c:${k(e.x)},${k(e.y)},${k(z)}`;
+    if (!out.has(key)) out.set(key, { key, W: { x: e.x, y: e.y, z }, kind: z ? 'haut' : 'sol' });
+  }
+  for (const l of p.landmarks || []) out.set('lm:' + l.id, { key: 'lm:' + l.id, W: { x: l.x, y: l.y, z: l.z }, kind: 'repere', name: l.name });
+  return [...out.values()];
+}
+
+// Résolution de la pose (Nelder-Mead) à partir des correspondances photo ↔ maquette
+export function solvePose(pp, calib, { lockHeight = false } = {}) {
+  const n = calib.length;
+  if (!n) return null;
+  const pose0 = { x: pp.x, y: pp.y, yaw: pp.yaw, camHeight: pp.camHeight };
+  if (n === 1) {
+    const c = calib[0], pred = worldToLonLat(pose0, c.W);
+    return { ...pose0, yaw: pose0.yaw + (pred.lon - c.lon) };
+  }
+  const freeH = n >= 3 && !lockHeight;
+  const toPose = (v) => ({ yaw: v[0], x: v[1], y: v[2], camHeight: freeH ? v[3] : pose0.camHeight });
+  // la caméra reste dans l'emprise des points d'appui (+ marge) et à une hauteur réaliste
+  const xs = calib.map(c => c.W.x).concat(pose0.x), ys = calib.map(c => c.W.y).concat(pose0.y);
+  const span = Math.max(4, Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  const bx = [Math.min(...xs) - span, Math.max(...xs) + span], by = [Math.min(...ys) - span, Math.max(...ys) + span];
+  const cost = (v) => {
+    const ps = toPose(v);
+    let pen = 0;
+    if (ps.camHeight < 0.2) pen += (0.2 - ps.camHeight) * 10; if (ps.camHeight > 4) pen += (ps.camHeight - 4) * 10;
+    if (ps.x < bx[0]) pen += bx[0] - ps.x; if (ps.x > bx[1]) pen += ps.x - bx[1];
+    if (ps.y < by[0]) pen += by[0] - ps.y; if (ps.y > by[1]) pen += ps.y - by[1];
+    let s = 0; for (const c of calib) s += angErr(worldToLonLat(ps, c.W), c) ** 2;
+    // légère préférence pour la position de départ (stabilise les cas à 2 points)
+    s += 1e-5 * ((ps.x - pose0.x) ** 2 + (ps.y - pose0.y) ** 2);
+    return s + pen * pen + pen;
+  };
+  // départ : orientation donnée par le premier point
+  const start1 = solvePose(pp, [calib[0]]);
+  const v0 = [start1.yaw, pose0.x, pose0.y, pose0.camHeight].slice(0, freeH ? 4 : 3);
+  const steps = [0.15, 0.4, 0.4, 0.2];
+  let best = nelderMead(cost, v0, steps.slice(0, v0.length), 600);
+  // relance depuis l'orientation opposée pour éviter un minimum local
+  const alt = nelderMead(cost, [v0[0] + Math.PI, ...v0.slice(1)], steps.slice(0, v0.length), 600);
+  if (cost(alt) < cost(best)) best = alt;
+  return toPose(best);
+}
+function nelderMead(f, x0, step, iters) {
+  const n = x0.length;
+  let S = [x0.slice()];
+  for (let i = 0; i < n; i++) { const x = x0.slice(); x[i] += step[i]; S.push(x); }
+  let F = S.map(f);
+  for (let it = 0; it < iters; it++) {
+    const idx = F.map((v, i) => i).sort((a, b) => F[a] - F[b]); S = idx.map(i => S[i]); F = idx.map(i => F[i]);
+    if (Math.abs(F[n] - F[0]) < 1e-12) break;
+    const c = Array(n).fill(0); for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) c[j] += S[i][j] / n;
+    const lerp = (t) => c.map((v, j) => v + t * (S[n][j] - v));
+    const xr = lerp(-1), fr = f(xr);
+    if (fr < F[0]) { const xe = lerp(-2), fe = f(xe); if (fe < fr) { S[n] = xe; F[n] = fe; } else { S[n] = xr; F[n] = fr; } }
+    else if (fr < F[n - 1]) { S[n] = xr; F[n] = fr; }
+    else { const xc = lerp(0.5), fc = f(xc); if (fc < F[n]) { S[n] = xc; F[n] = fc; } else { for (let i = 1; i <= n; i++) { S[i] = S[i].map((v, j) => S[0][j] + 0.5 * (v - S[0][j])); F[i] = f(S[i]); } } }
+  }
+  return S[F.indexOf(Math.min(...F))];
+}
 
 const VERT = `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
-const FRAG = `uniform sampler2D map; uniform float bright; varying vec3 vDir;
+const FRAG = `uniform sampler2D map; uniform sampler2D map2; uniform float mixv; uniform float off2; uniform float bright; varying vec3 vDir;
 const float PI = 3.141592653589793;
 void main(){ vec3 d = normalize(vDir); float lon = atan(d.z, d.x); float lat = asin(clamp(d.y,-1.0,1.0));
- vec2 uv = vec2(lon/(2.0*PI)+0.5, lat/PI+0.5); vec4 c = texture2D(map, uv); gl_FragColor = vec4(c.rgb*bright, 1.0);
+ vec2 uv = vec2(lon/(2.0*PI)+0.5, lat/PI+0.5); vec4 c = texture2D(map, uv);
+ if (mixv > 0.0) { vec2 uv2 = vec2(fract(uv.x - off2/(2.0*PI)), uv.y); c = mix(c, texture2D(map2, uv2), mixv); }
+ gl_FragColor = vec4(c.rgb*bright, 1.0);
  #include <colorspace_fragment>
 }`;
+
+async function loadTex(renderer, id) {
+  const url = await blobURL(id);
+  const tex = await new THREE.TextureLoader().loadAsync(url);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+  tex.wrapS = THREE.RepeatWrapping; tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return tex;
+}
 
 export class Pano {
   constructor(host, pinsLayer, app) {
@@ -28,7 +115,7 @@ export class Pano {
     host.append(this.renderer.domElement);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.01, 200);
-    this.mat = new THREE.ShaderMaterial({ uniforms: { map: { value: null }, bright: { value: 1 } }, vertexShader: VERT, fragmentShader: FRAG, side: THREE.BackSide, depthWrite: false });
+    this.mat = new THREE.ShaderMaterial({ uniforms: { map: { value: null }, map2: { value: null }, mixv: { value: 0 }, off2: { value: 0 }, bright: { value: 1 } }, vertexShader: VERT, fragmentShader: FRAG, side: THREE.BackSide, depthWrite: false });
     this.sphere = new THREE.Mesh(new THREE.SphereGeometry(100, 96, 64), this.mat);
     this.scene.add(this.sphere);
     this.overlay = new THREE.Group(); this.scene.add(this.overlay);
@@ -55,17 +142,26 @@ export class Pano {
     this.layer.innerHTML = '';
     if (!pp?.photoBlobId) { this.mat.uniforms.map.value = null; this.buildOverlay(); return false; }
     if (this.texId !== pp.photoBlobId) {
-      const url = await blobURL(pp.photoBlobId);
-      const tex = await new THREE.TextureLoader().loadAsync(url);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false;
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+      const tex = await loadTex(this.renderer, pp.photoBlobId);
       this.mat.uniforms.map.value?.dispose();
       this.mat.uniforms.map.value = tex; this.texId = pp.photoBlobId;
     }
+    await this.loadCompare();
     this.buildOverlay();
     return true;
+  }
+  async loadCompare() {
+    const c = this.pp?.compare;
+    if (c?.blobId && this.tex2Id !== c.blobId) {
+      const t = await loadTex(this.renderer, c.blobId);
+      this.mat.uniforms.map2.value?.dispose(); this.mat.uniforms.map2.value = t; this.tex2Id = c.blobId;
+    }
+    this.applyCompare();
+  }
+  applyCompare() {
+    const c = this.pp?.compare;
+    this.mat.uniforms.mixv.value = c?.blobId && this.mat.uniforms.map2.value ? (c.mix ?? 0) : 0;
+    this.mat.uniforms.off2.value = (c?.offset || 0) * Math.PI / 180;
   }
 
   lookAt(lon, lat) { this.lon = lon; this.lat = lat; }
@@ -88,7 +184,7 @@ export class Pano {
     });
     el.addEventListener('wheel', e => {
       e.preventDefault();
-      this.camera.fov = Math.max(20, Math.min(110, this.camera.fov * Math.exp(e.deltaY * 0.001)));
+      this.camera.fov = Math.max(15, Math.min(110, this.camera.fov * Math.exp(e.deltaY * 0.001)));
       this.camera.updateProjectionMatrix();
     }, { passive: false });
     window.addEventListener('keydown', e => {
@@ -98,23 +194,22 @@ export class Pano {
     }, true);
   }
 
-  dirFromEvent(e) {
+  dirAt(clientX, clientY) {
     const r = this.renderer.domElement.getBoundingClientRect();
-    const m = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    const m = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
     const rc = new THREE.Raycaster(); rc.setFromCamera(m, this.camera);
     const d = rc.ray.direction.clone().normalize();
     return { d, lon: Math.atan2(d.z, d.x), lat: Math.asin(d.y) };
   }
+  dirFromEvent(e) { return this.dirAt(e.clientX, e.clientY); }
 
   hover(e) {
-    if (this.mode === 'nav' || !this.pp) return;
+    if (this.mode !== 'releve' || !this.pp) return;
     const { lat } = this.dirFromEvent(e);
     const info = document.getElementById('panoInfo');
-    if (this.mode === 'releve') {
-      const h = this.pp.camHeight;
-      if (!this.releve?.ceilMode && lat < -0.02) info.textContent = `Distance au sol estimée : ${(h / Math.tan(-lat)).toFixed(2)} m — cliquez les angles sol/mur dans l'ordre`;
-      else if (this.releve?.ceilMode) info.textContent = 'Cliquez un angle mur/plafond pour mesurer la hauteur sous plafond';
-    }
+    const h = this.pp.camHeight;
+    if (!this.releve?.ceilMode && lat < -0.02) info.textContent = `Distance au sol estimée : ${(h / Math.tan(-lat)).toFixed(2)} m — cliquez les angles sol/mur dans l'ordre`;
+    else if (this.releve?.ceilMode) info.textContent = 'Cliquez un angle mur/plafond pour mesurer la hauteur sous plafond';
   }
 
   click(e) {
@@ -136,7 +231,29 @@ export class Pano {
     }
   }
 
-  // Polygone du relevé dans le repère local (x, z horizontaux), en mètres
+  // ---------------------------------------------------------------- Calage
+  // Ajoute/remplace une correspondance et recalcule la pose du point de vue
+  setCalib(cand, lon, lat) {
+    const pp = this.pp;
+    this.app.commit();
+    pp.calib = (pp.calib || []).filter(c => c.key !== cand.key);
+    pp.calib.push({ key: cand.key, W: { ...cand.W }, lon, lat, name: cand.name || null });
+    this.applyCalib();
+  }
+  applyCalib() {
+    const pp = this.pp;
+    const pose = solvePose(pp, pp.calib || [], { lockHeight: !!pp.lockHeight });
+    if (pose) Object.assign(pp, { x: +pose.x.toFixed(3), y: +pose.y.toFixed(3), yaw: pose.yaw, camHeight: +pose.camHeight.toFixed(3) });
+    pp.yaw = Math.atan2(Math.sin(pp.yaw), Math.cos(pp.yaw));
+    this.app.changed();
+    this.buildOverlay();
+  }
+  calibResiduals() {
+    const pp = this.pp; if (!pp) return [];
+    return (pp.calib || []).map(c => ({ ...c, err: angErr(worldToLonLat(pp, c.W), c) * 180 / Math.PI }));
+  }
+
+  // ---------------------------------------------------------------- Relevé
   relevePoly(ortho = this.releve?.ortho) {
     const h = this.pp.camHeight;
     let pts = (this.releve?.pts || []).map(q => { const r = h / Math.tan(-q.lat); return { x: Math.cos(q.lon) * r, y: Math.sin(q.lon) * r }; });
@@ -150,40 +267,40 @@ export class Pano {
     for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; per += dist(a, b); area += a.x * b.y - b.x * a.y; }
     return { n: poly.length, per, area: Math.abs(area / 2), ceil: this.releve.ceil, edges: poly.map((a, i) => dist(a, poly[(i + 1) % poly.length])) };
   }
-  // Conversion vers le plan (position et orientation du point de vue)
   releveToPlan() {
     const pp = this.pp, c = Math.cos(pp.yaw), s = Math.sin(pp.yaw);
     return this.relevePoly().map(q => ({ x: +(pp.x + q.x * c - q.y * s).toFixed(3), y: +(pp.y + q.x * s + q.y * c).toFixed(3) }));
   }
-
   updateReleve() { this.buildOverlay(); this.app.refreshPanel(); }
 
+  // ---------------------------------------------------------------- Surimpressions 3D
   buildOverlay() {
     const g = this.overlay; g.traverse(o => o.geometry?.dispose?.()); g.clear();
     if (!this.pp) return;
-    const h = this.pp.camHeight;
-    const line = (pts, color, opacity = 1, width = 1) => {
+    const pp = this.pp, h = pp.camHeight;
+    const line = (pts, color, opacity = 1) => {
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
       const l = new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false }));
       l.renderOrder = 5; g.add(l);
     };
-    // maquette superposée (murs du plan ramenés dans le repère de la photo)
-    if (this.showModel) {
-      const pp = this.pp, c = Math.cos(-pp.yaw), s = Math.sin(-pp.yaw);
-      const toL = (q) => { const dx = q.x - pp.x, dy = q.y - pp.y; return { x: dx * c - dy * s, z: dx * s + dy * c }; };
+    const c = Math.cos(-pp.yaw), s = Math.sin(-pp.yaw);
+    const toL = (q, z = 0) => { const dx = q.x - pp.x, dy = q.y - pp.y; return new THREE.Vector3(dx * c - dy * s, z - h, dx * s + dy * c); };
+    if (this.mode === 'calage') {
+      // horizon et verticales de contrôle (l'appareil doit être de niveau)
+      const hz = []; for (let i = 0; i <= 128; i++) { const a = i / 128 * Math.PI * 2; hz.push(new THREE.Vector3(Math.cos(a) * 50, 0, Math.sin(a) * 50)); }
+      line(hz, '#ffffff', .45);
+    }
+    if (this.showModel || this.mode === 'calage') {
       for (const w of this.p.walls) {
-        const a = toL(w.a), b = toL(w.b);
-        line([new THREE.Vector3(a.x, -h, a.z), new THREE.Vector3(b.x, -h, b.z)], '#00E5FF', .9);
-        line([new THREE.Vector3(a.x, w.height - h, a.z), new THREE.Vector3(b.x, w.height - h, b.z)], '#00E5FF', .6);
-        line([new THREE.Vector3(a.x, -h, a.z), new THREE.Vector3(a.x, w.height - h, a.z)], '#00E5FF', .6);
+        const a = toL(w.a), b = toL(w.b), at = toL(w.a, w.height), bt = toL(w.b, w.height);
+        line([a, b], '#00E5FF', .9); line([at, bt], '#00E5FF', .6); line([a, at], '#00E5FF', .6); line([b, bt], '#00E5FF', .6);
       }
       for (const v of this.p.volumes) {
         const r = v.rot * Math.PI / 180, cs = Math.cos(r), sn = Math.sin(r);
-        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => toL({ x: v.x + (i * v.w / 2) * cs - (j * v.d / 2) * sn, y: v.y + (i * v.w / 2) * sn + (j * v.d / 2) * cs }));
-        for (const yy of [v.elev, v.elev + v.h]) line([...corners, corners[0]].map(q => new THREE.Vector3(q.x, yy - h, q.z)), '#FFD400', .85);
+        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => ({ x: v.x + (i * v.w / 2) * cs - (j * v.d / 2) * sn, y: v.y + (i * v.w / 2) * sn + (j * v.d / 2) * cs }));
+        for (const yy of [v.elev, v.elev + v.h]) line([...corners, corners[0]].map(q => toL(q, yy)), '#FFD400', .85);
       }
     }
-    // relevé en cours : contour au sol + contour plafond + arêtes verticales
     if (this.releve?.pts.length) {
       const poly = this.relevePoly();
       const raw = this.relevePoly(false);
@@ -205,56 +322,89 @@ export class Pano {
     this.updateDom();
   }
 
-  project(lon, lat) {
+  project(lon, lat, margin = 1.2) {
     const v = new THREE.Vector3(Math.cos(lon) * Math.cos(lat), Math.sin(lat), Math.sin(lon) * Math.cos(lat));
     const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd);
     if (v.dot(fwd) < 0.05) return null;
     v.project(this.camera);
-    if (Math.abs(v.x) > 1.2 || Math.abs(v.y) > 1.2) return null;
+    if (Math.abs(v.x) > margin || Math.abs(v.y) > margin) return null;
     return { x: (v.x + 1) / 2 * this.w, y: (1 - v.y) / 2 * this.h };
   }
 
-  // Éléments HTML : épingles, points voisins, marqueurs du relevé
+  // Éléments HTML superposés : épingles, indices 3D, repères, points voisins, calage
   updateDom() {
     const pp = this.pp; if (!pp) return;
+    if (this._dragging) return;
     const want = new Map();
-    for (const pin of pp.pins || []) want.set('pin_' + pin.id, { kind: 'pin', pin });
-    if (this.mode !== 'releve') for (const o of this.p.photoPoints) {
+    for (const pin of pp.pins || []) want.set('pin_' + pin.id, { kind: 'pin', pin, lon: pin.lon, lat: pin.lat });
+    for (const pin of this.p.pins3d || []) { const ll = worldToLonLat(pp, pin.pos); if (ll.d > 0.2) want.set('p3_' + pin.id, { kind: 'pin3d', pin, ...ll }); }
+    if (this.mode !== 'calage') for (const l of this.p.landmarks || []) want.set('lm_' + l.id, { kind: 'lm', l, ...worldToLonLat(pp, l) });
+    if (this.mode === 'nav' || this.mode === 'pin') for (const o of this.p.photoPoints) {
       if (o.id === pp.id) continue;
       const dx = o.x - pp.x, dy = o.y - pp.y, D = Math.hypot(dx, dy);
       if (D < 0.05) continue;
       want.set('hs_' + o.id, { kind: 'hs', o, lon: Math.atan2(dy, dx) - pp.yaw, lat: -Math.atan(pp.camHeight / D), D });
     }
-    (this.releve?.pts || []).forEach((q, i) => want.set('rc_' + i, { kind: 'rc', q }));
-    // supprimer les éléments obsolètes
+    (this.releve?.pts || []).forEach((q, i) => want.set('rc_' + i, { kind: 'rc', lon: q.lon, lat: q.lat }));
+    if (this.mode === 'calage') {
+      const linked = new Map((pp.calib || []).map(c => [c.key, c]));
+      for (const cand of calibCandidates(this.p)) {
+        const ll = worldToLonLat(pp, cand.W);
+        want.set('cd_' + cand.key, { kind: 'cand', cand, linked: linked.has(cand.key), ...ll });
+      }
+      for (const c of pp.calib || []) want.set('ob_' + c.key, { kind: 'obs', c, lon: c.lon, lat: c.lat });
+    }
     for (const el of [...this.layer.children]) if (!want.has(el.dataset.key)) el.remove();
     for (const [key, it] of want) {
-      let el = this.layer.querySelector(`[data-key="${key}"]`);
-      if (!el) {
-        if (it.kind === 'pin') {
-          el = document.createElement('div'); el.className = 'pin';
-          el.innerHTML = `<div class="dot"><b></b></div><div class="lbl"></div>`;
-          el.addEventListener('click', ev => { ev.stopPropagation(); this.app.editPin(this.pp, this.pp.pins.find(x => x.id === it.pin.id)); });
-        } else if (it.kind === 'hs') {
-          el = document.createElement('button'); el.className = 'hotspot';
-          el.addEventListener('click', ev => { ev.stopPropagation(); this.app.openPano(it.o.id); });
-        } else { el = document.createElement('div'); el.className = 'corner-mk'; }
-        el.dataset.key = key; this.layer.append(el);
-      }
-      let pos;
-      if (it.kind === 'pin') {
-        pos = this.project(it.pin.lon, it.pin.lat);
+      let el = this.layer.querySelector(`[data-key="${CSS.escape(key)}"]`);
+      if (!el) { el = this.makeEl(it); el.dataset.key = key; this.layer.append(el); }
+      if (it.kind === 'pin' || it.kind === 'pin3d') {
         el.querySelector('.dot').style.background = pinColor(it.pin);
         el.querySelector('b').textContent = it.pin.num;
-        el.querySelector('.lbl').textContent = it.pin.title || '';
+        el.querySelector('.lbl').textContent = (it.pin.title || '') + ((it.pin.attachments?.length) ? `  📷${it.pin.attachments.length}` : '');
         el.classList.toggle('sel', this.app.selPinId === it.pin.id);
-      } else if (it.kind === 'hs') {
-        pos = this.project(it.lon, it.lat);
-        el.textContent = `${it.o.name} · ${it.D.toFixed(1)} m`;
-      } else pos = this.project(it.q.lon, it.q.lat);
+      } else if (it.kind === 'hs') el.textContent = `${it.o.name} · ${it.D.toFixed(1)} m`;
+      else if (it.kind === 'cand') el.classList.toggle('linked', it.linked);
+      const pos = this.project(it.lon, it.lat, it.kind === 'cand' ? 1.05 : 1.2);
       if (!pos) { el.style.display = 'none'; continue; }
       el.style.display = ''; el.style.left = pos.x + 'px'; el.style.top = pos.y + 'px';
     }
+  }
+  makeEl(it) {
+    let el;
+    if (it.kind === 'pin' || it.kind === 'pin3d') {
+      el = document.createElement('div'); el.className = 'pin' + (it.kind === 'pin3d' ? ' p3' : '');
+      el.innerHTML = `<div class="dot"><b></b></div><div class="lbl"></div>`;
+      el.title = it.kind === 'pin3d' ? 'Indice posé sur la maquette 3D' : '';
+      el.addEventListener('click', ev => { ev.stopPropagation(); this.app.editPin(it.kind === 'pin' ? this.pp : null, it.pin); });
+    } else if (it.kind === 'hs') {
+      el = document.createElement('button'); el.className = 'hotspot';
+      el.addEventListener('click', ev => { ev.stopPropagation(); this.app.openPano(it.o.id); });
+    } else if (it.kind === 'lm') {
+      el = document.createElement('div'); el.className = 'lm-mk'; el.textContent = it.l.name;
+    } else if (it.kind === 'cand') {
+      el = document.createElement('div'); el.className = 'calib-dot ' + it.cand.kind;
+      el.title = it.cand.name ? 'Repère : ' + it.cand.name : (it.cand.kind === 'sol' ? 'Angle au pied du mur' : 'Angle en tête de mur');
+      if (it.cand.name) el.dataset.name = it.cand.name;
+      el.addEventListener('pointerdown', ev => this.dragCand(ev, el, it.cand));
+    } else if (it.kind === 'obs') {
+      el = document.createElement('div'); el.className = 'calib-obs';
+    } else { el = document.createElement('div'); el.className = 'corner-mk'; }
+    return el;
+  }
+  dragCand(ev, el, cand) {
+    ev.preventDefault(); ev.stopPropagation();
+    el.setPointerCapture(ev.pointerId);
+    this._dragging = true; el.classList.add('drag');
+    const r = this.layer.getBoundingClientRect();
+    const mv = (e) => { el.style.left = (e.clientX - r.left) + 'px'; el.style.top = (e.clientY - r.top) + 'px'; };
+    const up = (e) => {
+      el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up);
+      el.classList.remove('drag'); this._dragging = false;
+      const moved = Math.hypot(e.clientX - ev.clientX, e.clientY - ev.clientY) > 4;
+      if (moved) { const { lon, lat } = this.dirAt(e.clientX, e.clientY); this.setCalib(cand, lon, lat); }
+    };
+    el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
   }
 
   // Capture de la vue courante (avec épingles) pour le rapport ou un croquis
@@ -264,8 +414,9 @@ export class Pano {
     const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
     const ctx = c.getContext('2d'); ctx.drawImage(src, 0, 0);
     const k = src.width / this.w;
-    if (pins) for (const pin of this.pp?.pins || []) {
-      const p = this.project(pin.lon, pin.lat); if (!p) continue;
+    const list = pins ? [...(this.pp?.pins || []).map(p => ({ pin: p, lon: p.lon, lat: p.lat })), ...(this.p.pins3d || []).map(p => ({ pin: p, ...worldToLonLat(this.pp, p.pos) }))] : [];
+    for (const { pin, lon, lat } of list) {
+      const p = this.project(lon, lat); if (!p) continue;
       const x = p.x * k, y = p.y * k, r = 15 * k;
       ctx.fillStyle = pinColor(pin); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3 * k;
       ctx.beginPath(); ctx.arc(x, y - r * 1.4, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();

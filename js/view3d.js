@@ -43,6 +43,7 @@ export class View3D {
     this.scene.add(this.tc);
 
     this.opts = { wallOpacity: 1, showPins: true, cutHeight: null };
+    this.mode = 'edit';
     this.ray = new THREE.Raycaster();
     this._bind();
     new ResizeObserver(() => this.resize()).observe(host);
@@ -68,12 +69,22 @@ export class View3D {
       const r = el.getBoundingClientRect();
       const m = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
       this.ray.setFromCamera(m, this.camera);
+      this.ray.far = 500;
+      if (this.mode === 'pin') {
+        const hit = this.ray.intersectObjects(this.solids || [], true).find(x => x.object.isMesh);
+        if (hit) { let o = hit.object; while (o && !o.userData?.type && o.parent) o = o.parent; hit.target = o?.userData || {}; }
+        if (!hit) { this.app.hint('Cliquez sur un mur, un sol ou un volume pour y poser l\'indice.'); return; }
+        const n = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : new THREE.Vector3(0, 1, 0);
+        this.app.addPin3D({ x: +hit.point.x.toFixed(3), y: +hit.point.z.toFixed(3), z: +hit.point.y.toFixed(3) }, { x: n.x, y: n.z, z: n.y }, hit.target);
+        return;
+      }
       const hits = this.ray.intersectObjects(this.group.children, true).filter(h => h.object.userData.type);
       const h = hits[0];
       if (!h) { this.app.select(null); return; }
       const u = h.object.userData;
       if (u.type === 'photo' && e.detail >= 1) { this.app.select('photo', u.id); if (e.altKey || e.ctrlKey) return; this.app.openPano(u.id); return; }
       if (u.type === 'pin') { this.app.openPano(u.ppId, u.id); return; }
+      if (u.type === 'pin3d') { const pin = this.p.pins3d.find(x => x.id === u.id); if (pin) this.app.editPin(null, pin); return; }
       this.app.select(u.type, u.id);
     });
     window.addEventListener('keydown', e => {
@@ -157,6 +168,26 @@ export class View3D {
     }
     // points de vue + épingles projetées sur la maquette
     const solids = g.children.slice();
+    this.solids = solids;
+    // indices posés sur la maquette
+    if (this.opts.showPins) for (const pin of p.pins3d || []) {
+      const pos = new THREE.Vector3(pin.pos.x, pin.pos.z, pin.pos.y);
+      const nrm = new THREE.Vector3(pin.normal?.x || 0, pin.normal?.z || 1, pin.normal?.y || 0).normalize();
+      const head = pos.clone().add(nrm.clone().multiplyScalar(0.28));
+      const stem = new THREE.Line(new THREE.BufferGeometry().setFromPoints([pos, head]), new THREE.LineBasicMaterial({ color: pinColor(pin) }));
+      g.add(stem);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), new THREE.MeshBasicMaterial({ color: pinColor(pin) }));
+      dot.position.copy(pos); g.add(dot);
+      const mk = makeLabel(String(pin.num), pinColor(pin), true, sel?.id === pin.id || this.app.selPinId === pin.id);
+      mk.position.copy(head); mk.userData = { type: 'pin3d', id: pin.id };
+      g.add(mk);
+    }
+    // repères de calage
+    for (const l of p.landmarks || []) {
+      const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.07), new THREE.MeshBasicMaterial({ color: '#E6A200' }));
+      m.position.set(l.x, l.z, l.y); m.userData = { type: 'landmark', id: l.id }; g.add(m);
+      const lb = makeLabel(l.name, '#9A6B00'); lb.position.set(l.x, l.z + 0.2, l.y); lb.scale.multiplyScalar(0.7); g.add(lb);
+    }
     for (const pp of p.photoPoints) {
       const s = new THREE.Mesh(new THREE.SphereGeometry(0.12, 20, 14), new THREE.MeshStandardMaterial({ color: sel?.id === pp.id ? selColor : (pp.photoBlobId ? '#021F5F' : '#868AA0'), emissive: '#021F5F', emissiveIntensity: .2 }));
       s.position.set(pp.x, pp.camHeight, pp.y); s.userData = { type: 'photo', id: pp.id };
@@ -168,7 +199,7 @@ export class View3D {
         const d = panoDir(pin.lon, pin.lat, pp.yaw);
         const origin = new THREE.Vector3(pp.x, pp.camHeight, pp.y);
         this.ray.set(origin, d); this.ray.far = 50;
-        const hit = this.ray.intersectObjects(solids, true)[0];
+        const hit = this.ray.intersectObjects(solids, true).find(x => x.object.isMesh);
         const pos = hit ? hit.point : origin.clone().add(d.multiplyScalar(1.5));
         const mk = makeLabel(String(pin.num), pinColor(pin), true);
         mk.position.copy(pos); mk.userData = { type: 'pin', id: pin.id, ppId: pp.id };
@@ -202,6 +233,15 @@ export class View3D {
     this.controls.target.copy(c);
     this.camera.position.copy(c).add(new THREE.Vector3(0.6, 0.8, 1).normalize().multiplyScalar(s * 0.9));
     this.camera.updateProjectionMatrix();
+  }
+  focusPin(pin) {
+    const p = new THREE.Vector3(pin.pos.x, pin.pos.z, pin.pos.y);
+    const n = new THREE.Vector3(pin.normal?.x || 0, pin.normal?.z || 0, pin.normal?.y || 0);
+    if (n.lengthSq() < 1e-6 || Math.abs(n.y) > 0.9) n.set(0.6, 0, 0.8);
+    n.y = 0; n.normalize();
+    this.controls.target.copy(p);
+    this.camera.position.copy(p).add(n.multiplyScalar(2.4)).add(new THREE.Vector3(0, 1.1, 0));
+    this.controls.update();
   }
   topView() {
     const box = new THREE.Box3().setFromObject(this.group); if (box.isEmpty()) return;
@@ -241,12 +281,12 @@ export function pinColor(pin) {
   return map[pin.category] || '#021F5F';
 }
 
-function makeLabel(text, color, round = false) {
+function makeLabel(text, color, round = false, ring = false) {
   const c = document.createElement('canvas'); const s = 128;
   c.width = s; c.height = s / (round ? 1 : 2);
   const ctx = c.getContext('2d');
   ctx.fillStyle = color;
-  if (round) { ctx.beginPath(); ctx.arc(s / 2, s / 2, s / 2 - 6, 0, 7); ctx.fill(); ctx.lineWidth = 8; ctx.strokeStyle = '#fff'; ctx.stroke(); }
+  if (round) { ctx.beginPath(); ctx.arc(s / 2, s / 2, s / 2 - 8, 0, 7); ctx.fill(); ctx.lineWidth = ring ? 12 : 8; ctx.strokeStyle = ring ? '#FFD400' : '#fff'; ctx.stroke(); }
   else { ctx.beginPath(); ctx.roundRect(4, 4, s - 8, s / 2 - 8, 14); ctx.fill(); }
   ctx.fillStyle = '#fff'; ctx.font = `800 ${round ? 60 : 40}px "Nunito Sans", sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(text, s / 2, c.height / 2 + 2);

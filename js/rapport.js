@@ -1,6 +1,7 @@
 // Rapport RCCI : fenêtre séparée synchronisée avec la scène
-import { db, uid, blobURL, getBlob, channel } from './db.js';
-import { catById } from './model.js';
+import { uid, blobURL, getBlob, channel } from './db.js';
+import { catById, migrate, pinList } from './model.js';
+import { backend } from './backend.js';
 import { h, toast, modal, prompt, confirmBox, download, debounce } from './ui.js';
 
 const $ = (s) => document.querySelector(s);
@@ -58,15 +59,15 @@ function template() {
 // ------------------------------------------------------------------ Chargement
 async function load() {
   if (!projectId) { document.body.innerHTML = '<p style="padding:40px">Ouvrez le rapport depuis la fenêtre de modélisation.</p>'; return; }
-  P = await db.get('projects', projectId);
+  P = migrate(await backend.getProject(projectId));
   if (!P) { document.body.innerHTML = '<p style="padding:40px">Affaire introuvable dans ce navigateur.</p>'; return; }
-  R = await db.get('reports', projectId);
-  if (!R) { R = template(); await db.put('reports', R); }
+  R = await backend.getReport(projectId);
+  if (!R) { R = template(); await backend.saveReport(R); }
   document.title = 'Rapport – ' + P.name;
   $('#affaireLbl').textContent = P.name;
   renderFmtBar(); renderDoc(); renderLib();
 }
-const reloadProject = async () => { P = await db.get('projects', projectId); renderCoverMeta(); renderLib(); };
+const reloadProject = async () => { P = migrate(await backend.getProject(projectId)); renderCoverMeta(); renderLib(); };
 
 // ------------------------------------------------------------------ Document
 function renderDoc() {
@@ -195,7 +196,7 @@ const save = debounce(async () => {
   serialize(); R.updatedAt = new Date().toISOString();
   const copy = JSON.parse(JSON.stringify(R)); delete copy._citeOrder;
   copy.sections.forEach(s => delete s._num);
-  await db.put('reports', copy);
+  await backend.saveReport(copy);
   $('#saveState').textContent = 'Enregistré ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 }, 700);
 
@@ -264,10 +265,10 @@ async function insertTable(rows, cols, caption, data) {
   insertBlock(wrap);
 }
 function pinsTable() {
-  const rows = [['N°', 'Point', 'Catégorie', 'Constatation', 'Commentaire']];
-  for (const pp of P.photoPoints) for (const pin of pp.pins || []) rows.push([String(pin.num), pp.name, catById(pin.category).label.split(' (')[0], pin.title, pin.text || '']);
+  const rows = [['N°', 'Localisation', 'Catégorie', 'Constatation', 'Commentaire', 'Photos']];
+  for (const { pin, where } of pinList(P)) rows.push([String(pin.num), where, catById(pin.category).label.split(' (')[0], pin.title, pin.text || '', String(pin.attachments?.length || 0)]);
   if (rows.length === 1) return toast('Aucune épingle dans la scène');
-  insertTable(rows.length - 1, 5, 'Inventaire des constatations repérées sur les vues 360°', rows);
+  insertTable(rows.length - 1, 6, 'Inventaire des indices et constatations (photos 360° et maquette)', rows);
 }
 
 // clics dans le document (outils de figure, renvois)
@@ -345,7 +346,7 @@ function rerender() { serialize(); renderDoc(); save(); }
 async function renderLib() {
   const lib = $('#lib'); const st = lib.scrollTop; lib.innerHTML = '';
   const tab = (id, label) => h('button', { class: libTab === id ? 'on' : '', onclick: () => { libTab = id; renderLib(); } }, label);
-  lib.append(h('div', { class: 'tabs2' }, tab('fig', 'Figures'), tab('pins', 'Épingles'), tab('ref', 'Bibliographie')));
+  lib.append(h('div', { class: 'tabs2' }, tab('fig', 'Figures'), tab('pins', 'Indices'), tab('ref', 'Bibliographie')));
   const body = h('div', { class: 'lib-body' }); lib.append(body);
   if (libTab === 'fig') {
     const used = new Map();
@@ -361,16 +362,18 @@ async function renderLib() {
           h('button', { class: 'btn small', onclick: async () => window.open(URL.createObjectURL(await getBlob(f.blobId))) }, 'Agrandir'))));
     }
   } else if (libTab === 'pins') {
-    body.append(h('p', { class: 'hint' }, '« Voir » affiche l\'épingle dans la fenêtre de la scène. « Figures » y génère les vues correspondantes, qui arrivent ici.'));
+    body.append(h('p', { class: 'hint' }, '« Voir » affiche l\'indice dans la fenêtre de la scène. « Figures » y génère les vues correspondantes, qui arrivent ici.'));
     let n = 0;
-    for (const pp of P.photoPoints) for (const pin of pp.pins || []) {
+    for (const { pin, pp, where } of pinList(P)) {
       n++;
+      const thumbs = h('div', { class: 'mini-thumbs' });
+      for (const a of (pin.attachments || []).slice(0, 4)) blobURL(a).then(u => thumbs.append(h('img', { src: u, alt: '', title: pin.photoInfo?.[a]?.caption || '' })));
       body.append(h('div', { class: 'refitem' },
-        h('b', {}, `${pp.name} · n° ${pin.num} – ${pin.title}`), h('div', { class: 'hint' }, catById(pin.category).label), pin.text ? h('div', {}, pin.text) : null,
+        h('b', {}, `n° ${pin.num} – ${pin.title}`), h('div', { class: 'hint' }, where + ' · ' + catById(pin.category).label), pin.text ? h('div', {}, pin.text) : null, thumbs,
         h('div', { class: 'b' },
-          h('button', { class: 'btn small', onclick: () => channel.postMessage({ type: 'focusPin', projectId, ppId: pp.id, pinId: pin.id }) }, 'Voir'),
-          h('button', { class: 'btn small', onclick: () => { channel.postMessage({ type: 'pinToReport', projectId, ppId: pp.id, pinId: pin.id }); toast('Demande envoyée à la scène…'); } }, 'Figures'),
-          h('button', { class: 'btn small primary', onclick: () => insertBlock(h('p', {}, h('b', {}, `Épingle n° ${pin.num} (${pp.name}) – ${pin.title} : `), pin.text || '')) }, 'Insérer le texte'))));
+          h('button', { class: 'btn small', onclick: () => channel.postMessage({ type: 'focusPin', projectId, ppId: pp?.id || null, pinId: pin.id }) }, 'Voir'),
+          h('button', { class: 'btn small', onclick: () => { channel.postMessage({ type: 'pinToReport', projectId, ppId: pp?.id || null, pinId: pin.id }); toast('Demande envoyée à la scène…'); } }, 'Figures'),
+          h('button', { class: 'btn small primary', onclick: () => insertBlock(h('p', {}, h('b', {}, `Indice n° ${pin.num} (${where}) – ${pin.title} : `), pin.text || '')) }, 'Insérer le texte'))));
     }
     if (!n) body.append(h('p', {}, h('b', {}, 'Aucune épingle dans la scène.')));
   } else {

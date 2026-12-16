@@ -2,6 +2,7 @@
 import { uid, blobURL } from './db.js';
 import { DAMAGE, dist, projectOnSegment, pointInPolygon, polygonArea, centroid, fmtM, fmtM2 } from './model.js';
 import { prompt } from './ui.js';
+import { pinColor as pinColorPlan } from './view3d.js';
 
 const SNAP_PX = 12;
 
@@ -59,6 +60,7 @@ export class Plan2D {
       photo: 'Cliquer pour placer un point de prise de vue 360° (P1, P2…). La photo peut être associée plus tard.',
       label: 'Cliquer pour poser une étiquette de texte.',
       dim: 'Cliquer deux points pour poser une cote.',
+      landmark: 'Cliquer pour poser un repère de calage (angle de porte, pied de poteau, prise…), à retrouver ensuite sur les photos 360°.',
       calib: 'Glisser le calque pour le déplacer. Cliquer deux points d\'une distance connue pour mettre le calque à l\'échelle.',
     };
     this.app.hint(hints[t] || '');
@@ -117,6 +119,8 @@ export class Plan2D {
       }
     }
     for (const pp of p.photoPoints) if (dist(w, pp) < 12 / this.view.scale) return { type: 'photo', id: pp.id };
+    for (const l of p.landmarks || []) if (dist(w, l) < 9 / this.view.scale) return { type: 'landmark', id: l.id };
+    for (const pin of p.pins3d || []) if (dist(w, pin.pos) < 9 / this.view.scale) return { type: 'pin3d', id: pin.id };
     for (const l of p.labels) {
       if (l.kind === 'dim') { if (projectOnSegment(w, l.a, l.b).d < tol) return { type: 'label', id: l.id }; }
       else if (Math.abs(w.x - l.x) < (l.text.length * 4 + 6) / this.view.scale && Math.abs(w.y - l.y) < 9 / this.view.scale) return { type: 'label', id: l.id };
@@ -173,6 +177,7 @@ export class Plan2D {
       case 'select': {
         const h = this.hit(m);
         if (!h) { this.app.select(null); this.drag = { kind: 'pan', sx: m.sx, sy: m.sy, ox: this.view.ox, oy: this.view.oy }; return; }
+        if (h.type === 'pin3d') { const pin = p.pins3d.find(x => x.id === h.id); this.app.editPin(null, pin); return; }
         this.app.select(h.type, h.id);
         this.app.commit();
         this.drag = { kind: 'obj', h, start: m, orig: JSON.parse(JSON.stringify(this.app.getSel())), moved: false };
@@ -221,6 +226,18 @@ export class Plan2D {
         p.photoPoints.push(pp);
         this.app.select('photo', pp.id); this.app.changed();
         this.setTool('select');
+        return;
+      }
+      case 'landmark': {
+        const pt = this.snap(m);
+        prompt('Repère de calage', [
+          { key: 'n', label: 'Nom', value: 'R' + ((p.landmarks?.length || 0) + 1) },
+          { key: 'z', label: 'Hauteur au-dessus du sol (m)', type: 'number', value: 0, hint: '0 = au sol. Ex. : haut d\'un chambranle de porte ≈ 2,04 m.' }]).then(r => {
+          if (!r) return;
+          this.app.commit();
+          const l = { id: uid('lm'), name: r.n || 'R', x: pt.x, y: pt.y, z: r.z || 0 };
+          (p.landmarks ||= []).push(l); this.app.select('landmark', l.id); this.app.changed();
+        });
         return;
       }
       case 'label': {
@@ -313,6 +330,7 @@ export class Plan2D {
     else if (h.type === 'photo') {
       if (h.handle === 'yaw') { o.yaw = Math.atan2(m.y - o.y, m.x - o.x); if (e.shiftKey) o.yaw = Math.round(o.yaw / (Math.PI / 12)) * Math.PI / 12; }
       else { o.x = d.orig.x + dx; o.y = d.orig.y + dy; }
+    } else if (h.type === 'landmark') { o.x = d.orig.x + dx; o.y = d.orig.y + dy;
     } else if (h.type === 'label') {
       if (o.kind === 'dim') {
         if (h.handle === 'a' || h.handle === 'b') o[h.handle] = this.snap(m);
@@ -518,6 +536,21 @@ export class Plan2D {
       ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(s.x - tw / 2 - 4, s.y - 11, tw + 8, 17);
       if (isSel) { ctx.strokeStyle = '#CE0019'; ctx.strokeRect(s.x - tw / 2 - 4, s.y - 11, tw + 8, 17); }
       ctx.fillStyle = l.color || '#CE0019'; ctx.fillText(l.text, s.x, s.y + 2);
+    }
+    // repères de calage
+    for (const l of p.landmarks || []) {
+      const sl = this.toS(l), isSel = sel?.type === 'landmark' && sel.id === l.id;
+      ctx.fillStyle = '#E6A200'; ctx.strokeStyle = isSel ? '#CE0019' : '#fff'; ctx.lineWidth = isSel ? 3 : 2;
+      ctx.beginPath(); ctx.moveTo(sl.x, sl.y - 8); ctx.lineTo(sl.x + 8, sl.y); ctx.lineTo(sl.x, sl.y + 8); ctx.lineTo(sl.x - 8, sl.y); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#7A5500'; ctx.font = '800 11px "Nunito Sans", sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText(l.name + (l.z ? ` (${l.z} m)` : ''), sl.x + 11, sl.y + 4);
+    }
+    // indices posés sur la maquette 3D
+    for (const pin of p.pins3d || []) {
+      const sp = this.toS(pin.pos);
+      ctx.fillStyle = pinColorPlan(pin); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.rect(sp.x - 8, sp.y - 8, 16, 16); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '800 10px "Nunito Sans", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(pin.num, sp.x, sp.y + 3.5);
     }
     // points de vue 360
     for (const pp of p.photoPoints) {

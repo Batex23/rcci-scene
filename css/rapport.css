@@ -134,3 +134,6 @@ figure.fig.focus img { outline: 3px solid var(--rouge); outline-offset: 2px; }
   .xref, .cite { background: none; padding: 0; color: inherit; font-weight: inherit; }
   .biblio li.uncited { opacity: 1; }
 }
+
+.mini-thumbs { display: flex; gap: 4px; margin-top: 5px; }
+.mini-thumbs img { width: 52px; height: 38px; object-fit: cover; border-radius: 3px; border: 1px solid var(--line); }
