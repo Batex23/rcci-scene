@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rapport RCCI</title>
+<link rel="icon" href="assets/logo-sdis33.png">
+<link rel="stylesheet" href="css/theme.css">
+<link rel="stylesheet" href="css/rapport.css">
+</head>
+<body>
+<header class="topbar no-print">
+  <img src="assets/logo-sdis33-blanc.png" alt="Sapeurs-Pompiers de la Gironde" class="logo">
+  <div class="brand-txt"><span class="titre">Rapport RCCI</span><small id="affaireLbl"></small></div>
+  <div class="sp"></div>
+  <span id="saveState" class="save-state"></span>
+  <button class="btn ghost light" id="btnScene" title="Revenir à la fenêtre de modélisation">◧ Scène</button>
+  <button class="btn ghost light" id="btnHtml">⤓ HTML</button>
+  <button class="btn primary" id="btnPrint">Imprimer / PDF</button>
+</header>
+<div class="fmt no-print" id="fmtBar"></div>
+<main class="layout">
+  <nav class="outline no-print" id="outline" aria-label="Plan du rapport"></nav>
+  <div class="paper-scroll" id="paperScroll"><article class="paper" id="doc"></article></div>
+  <aside class="lib no-print" id="lib" aria-label="Bibliothèque"></aside>
+</main>
+<script type="module" src="js/rapport.js"></script>
+</body>
+</html>

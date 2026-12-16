@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RCCI Scène</title>
+<meta name="description" content="Modélisation 2D/3D de scènes d'incendie, photos 360° annotées et rapport RCCI – Sapeurs-Pompiers de la Gironde">
+<link rel="icon" href="assets/logo-sdis33.png">
+<link rel="stylesheet" href="css/theme.css">
+<link rel="stylesheet" href="css/app.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <img src="assets/logo-sdis33-blanc.png" alt="Sapeurs-Pompiers de la Gironde" class="logo">
+    <div class="brand-txt"><span class="titre">RCCI Scène</span><small>Recherche des causes et circonstances d'incendie</small></div>
+  </div>
+  <div class="proj">
+    <button class="btn ghost light" id="btnHome" title="Liste des affaires">☰ Affaires</button>
+    <input id="projName" class="proj-name" aria-label="Nom de l'affaire" spellcheck="false">
+    <span id="saveState" class="save-state"></span>
+  </div>
+  <div class="actions">
+    <button class="btn ghost light" id="btnMeta">Fiche affaire</button>
+    <button class="btn ghost light" id="btnExport" title="Exporter l'affaire complète (.rcci)">⤓ Exporter</button>
+    <button class="btn primary" id="btnReport" title="Ouvre le rapport dans une fenêtre séparée (2e écran)">Rapport ↗</button>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button role="tab" data-view="plan" class="tab active">Plan 2D</button>
+  <button role="tab" data-view="3d" class="tab">Vue 3D</button>
+  <button role="tab" data-view="pano" class="tab">Photo 360°</button>
+  <div class="tabs-sp"></div>
+  <span class="hint" id="statusHint"></span>
+  <button class="btn bleu small" id="btnExtract" title="Capture la vue courante comme figure du rapport">📷 Extraire vers le rapport</button>
+</nav>
+
+<main class="workspace">
+  <aside class="toolbar" id="toolbar" aria-label="Outils"></aside>
+  <section class="stage">
+    <div class="view" id="view-plan"><canvas id="planCanvas"></canvas><div class="overlay-info" id="planInfo"></div></div>
+    <div class="view hidden" id="view-3d"><div id="threeHost" class="three-host"></div><img id="matchOverlay" class="match-overlay hidden" alt=""><div class="overlay-info" id="info3d"></div></div>
+    <div class="view hidden" id="view-pano"><div id="panoHost" class="three-host"></div><div id="panoPins" class="pano-pins"></div><div class="overlay-info" id="panoInfo"></div><div id="panoEmpty" class="empty hidden"></div></div>
+  </section>
+  <aside class="panel" id="panel" aria-label="Propriétés"></aside>
+</main>
+
+<div id="home" class="home hidden">
+  <div class="home-inner">
+    <div class="home-head">
+      <img src="assets/logo-sdis33.png" alt="Sapeurs-Pompiers de la Gironde" class="home-logo">
+      <div>
+        <h1 class="titre">RCCI Scène</h1>
+        <p>Modélisation de la scène, photos 360° annotées et rapport d'investigation.</p>
+      </div>
+    </div>
+    <div class="home-actions">
+      <button class="btn primary" id="btnNew">+ Nouvelle affaire</button>
+      <button class="btn" id="btnDemo">Affaire de démonstration</button>
+      <button class="btn" id="btnImport">Importer un fichier .rcci</button>
+    </div>
+    <div id="projList" class="proj-list"></div>
+    <p class="hint">Les données restent dans ce navigateur (aucun envoi sur Internet). Pensez à exporter régulièrement vos affaires en .rcci pour les archiver ou les transmettre.</p>
+  </div>
+</div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
