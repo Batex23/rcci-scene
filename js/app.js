@@ -131,7 +131,7 @@ class App {
   openReport() {
     this._save();
     const w = window.open('rapport.html?p=' + this.p.id, 'rapport_' + this.p.id, 'width=1180,height=900');
-    if (!w) toast('Autorisez les fenêtres pop-up pour ouvrir le rapport sur un second écran.');
+    if (!w) setTimeout(() => { location.href = 'rapport.html?p=' + this.p.id; }, 300);
   }
 
   async editMeta() {

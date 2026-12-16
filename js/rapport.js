@@ -387,7 +387,7 @@ const renderLibSoft = debounce(renderLib, 300);
 
 // ------------------------------------------------------------------ Export
 $('#btnPrint').onclick = () => { serialize(); renumber(); window.print(); };
-$('#btnScene').onclick = () => { const w = window.open('index.html?p=' + projectId, 'scene_' + projectId); w?.focus(); };
+$('#btnScene').onclick = () => { const w = window.open('index.html?p=' + projectId, 'scene_' + projectId); if (w) w.focus(); else location.href = 'index.html?p=' + projectId; };
 $('#btnHtml').onclick = async () => {
   toast('Préparation de l\'export…');
   serialize(); renumber();
