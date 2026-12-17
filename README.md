@@ -23,6 +23,12 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 - Vue en coupe à 1,10 m, murs semi-transparents, vues enregistrées.
 - Les épingles des photos 360° sont projetées sur la maquette.
 
+### Objets 3D (façon SketchUp)
+- **Double-clic sur un objet** : il est isolé (comme un groupe SketchUp), le reste de la scène est estompé.
+- Sélection de **faces, arêtes, sommets** ou de la pièce entière (double-clic) ; **pousser/tirer** une face (P), **Ctrl + pousser/tirer** pour extruder une nouvelle partie, distance exacte tapée au clavier puis Entrée.
+- Déplacer (G), pivoter (R), mettre à l'échelle (S) n'importe quelle sélection ; couper une face en deux pour créer du détail.
+- Objets composés de plusieurs pièces (blocs, cylindres, prismes), chacune avec sa couleur : téléviseur, meuble, poutre, véhicule…
+
 ### Photos 360°
 - Points de prise de vue **placés à l'avance** sur le plan (P1, P2…), photo associée ensuite (format équirectangulaire 2:1 : Ricoh Theta, Insta360…).
 - Orientation du point réglable (flèche sur le plan ou curseur), navigation d'un point à l'autre par pastilles.
@@ -34,7 +40,19 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 - Cotes en direct pendant le relevé de pièce ; arêtes verticales des volumes superposées à la photo.
 - **Photo comparée** : seconde photo au même point (avant / après déblaiement…), fondu et alignement.
 
+### Onglet Photos
+- Liste de toutes les photos de l'affaire (360°, photos d'expertise des indices, photos libres) avec **commentaire modifiable**, **localisation** et date ; recherche et filtres.
+- Un clic sur une miniature ouvre la **vue 360° la plus proche, tournée vers la photo**.
+- Photos libres : import par glisser-déposer, **localisation sur le plan** (position + direction), **calage sur la maquette** (on glisse les angles de la maquette sur la photo : position, orientation et focale de l'appareil sont calculées), ouverture dans la 3D au point de vue exact de la photo.
+- **Annotation** de toute photo 2D (l'original est conservé).
+
+### Croquis
+- Formes **modifiables à tout moment** : sélection, déplacement, poignées, changement de couleur/épaisseur, texte modifiable sur place, suppression.
+- **Croquis 3D** dans la perspective de l'image (vue 3D, photo 360° calée, photo classique calée) : ligne au sol, rectangle au sol, panneau vertical, boîte 3D, avec cotes réelles et grille au sol.
+- Les croquis restent vectoriels et se reprennent plus tard.
+
 ### Indices et photos d'expertise
+- **Clic** sur un indice : sa fiche avec ses photos ; **double-clic** : la photo 360° (le point Px) tournée vers l'indice.
 - Indices posés **sur la photo 360°** ou **directement sur la maquette 3D** (murs, sols, volumes), numérotation commune.
 - Les indices de la maquette apparaissent aussi dans chaque photo 360° calée, et inversement.
 - Un clic sur un indice ouvre directement sa **fiche avec ses photos** (ou la vue 360° correspondante).

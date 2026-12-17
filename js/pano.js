@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { blobURL } from './db.js';
 import { dist } from './model.js';
 import { pinColor } from './view3d.js';
+import { volParts, partEdges, toWorld } from './mesh.js';
 
 // Direction monde (x, y = haut, z = y du plan) pour une longitude/latitude de la photo
 export function panoDir(lon, lat, yaw = 0) {
@@ -24,7 +25,7 @@ const unit = (lon, lat) => [Math.cos(lon) * Math.cos(lat), Math.sin(lat), Math.s
 const angErr = (a, b) => { const u = unit(a.lon, a.lat), v = unit(b.lon, b.lat); return Math.acos(Math.max(-1, Math.min(1, u[0] * v[0] + u[1] * v[1] + u[2] * v[2]))); };
 
 // Points d'appui proposés pour le calage : angles des murs (pied et tête) + repères
-export function calibCandidates(p) {
+export function calibCandidates(p, { withObjects = false } = {}) {
   const out = new Map();
   const k = (v) => Math.round(v * 100) / 100;
   for (const w of p.walls) for (const e of [w.a, w.b]) for (const z of [0, w.height]) {
@@ -32,6 +33,12 @@ export function calibCandidates(p) {
     if (!out.has(key)) out.set(key, { key, W: { x: e.x, y: e.y, z }, kind: z ? 'haut' : 'sol' });
   }
   for (const l of p.landmarks || []) out.set('lm:' + l.id, { key: 'lm:' + l.id, W: { x: l.x, y: l.y, z: l.z }, kind: 'repere', name: l.name });
+  // sommets des objets 3D
+  if (withObjects) for (const v of p.volumes) for (const part of volParts(v)) for (const q of part.verts) {
+    if (out.size > 400) break;
+    const W = toWorld(v, q), key = `v:${k(W.x)},${k(W.y)},${k(W.z)}`;
+    if (!out.has(key)) out.set(key, { key, W, kind: W.z > 0.02 ? 'haut' : 'sol' });
+  }
   return [...out.values()];
 }
 
@@ -71,7 +78,7 @@ export function solvePose(pp, calib, { lockHeight = false } = {}) {
   if (cost(alt) < cost(best)) best = alt;
   return toPose(best);
 }
-function nelderMead(f, x0, step, iters) {
+export function nelderMead(f, x0, step, iters) {
   const n = x0.length;
   let S = [x0.slice()];
   for (let i = 0; i < n; i++) { const x = x0.slice(); x[i] += step[i]; S.push(x); }
@@ -335,11 +342,9 @@ export class Pano {
         const a = toL(w.a), b = toL(w.b), at = toL(w.a, w.height), bt = toL(w.b, w.height);
         line([a, b], '#00E5FF', .9); line([at, bt], '#00E5FF', .6); line([a, at], '#00E5FF', .6); line([b, bt], '#00E5FF', .6);
       }
-      for (const v of this.p.volumes) {
-        const r = v.rot * Math.PI / 180, cs = Math.cos(r), sn = Math.sin(r);
-        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => ({ x: v.x + (i * v.w / 2) * cs - (j * v.d / 2) * sn, y: v.y + (i * v.w / 2) * sn + (j * v.d / 2) * cs }));
-        for (const yy of [v.elev, v.elev + v.h]) line([...corners, corners[0]].map(q => toL(q, yy)), '#FFD400', .85);
-        for (const q of corners) line([toL(q, v.elev), toL(q, v.elev + v.h)], '#FFD400', .85);
+      for (const v of this.p.volumes) for (const part of volParts(v)) {
+        const W = part.verts.map(q => toWorld(v, q));
+        for (const [a, b] of partEdges(part)) line([toL(W[a], W[a].z), toL(W[b], W[b].z)], '#FFD400', .85);
       }
     }
     // objet en cours de dessin
@@ -420,7 +425,7 @@ export class Pano {
     }
     if (this.mode === 'calage') {
       const linked = new Map((pp.calib || []).map(c => [c.key, c]));
-      for (const cand of calibCandidates(this.p)) {
+      for (const cand of calibCandidates(this.p, { withObjects: !!this.calibObjects })) {
         const ll = worldToLonLat(pp, cand.W);
         want.set('cd_' + cand.key, { kind: 'cand', cand, linked: linked.has(cand.key), ...ll });
       }
@@ -482,6 +487,13 @@ export class Pano {
     el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
   }
 
+  // Caméra courante exprimée dans le repère de la maquette (pour les croquis en perspective)
+  camDesc() {
+    this.render();
+    const pp = this.pp, el = this.renderer.domElement;
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -pp.yaw).multiply(this.camera.quaternion);
+    return { pos: [pp.x, pp.camHeight, pp.y], quat: q.toArray(), fov: this.camera.fov, aspect: el.width / el.height };
+  }
   // Capture de la vue courante (avec épingles) pour le rapport ou un croquis
   snapshot({ pins = true } = {}) {
     this.render();

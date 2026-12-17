@@ -5,6 +5,7 @@ import { DAMAGE, dist, projectOnSegment, pointInPolygon, polygonArea, centroid, 
 import { prompt } from './ui.js';
 import { pinColor as pinColorPlan } from './view3d.js';
 import { apply, invert, isAffine, rectify, fromAnchors, mul, translate } from './geom.js';
+import { footprint } from './mesh.js';
 
 const SNAP_PX = 12, AXIS_PX = 10;
 const C_X = '#D62828', C_Y = '#2A9D3A', C_PERP = '#B4239E', C_END = '#0E9F6E', C_MID = '#0891B2';
@@ -72,6 +73,7 @@ export class Plan2D {
       label: 'Cliquez pour poser une étiquette.',
       dim: 'Cote : cliquez deux points.',
       landmark: 'Cliquez pour poser un repère de calage (angle de porte, pied de poteau, prise…).',
+      photoloc: 'Cliquez l\'endroit d\'où la photo a été prise, puis un second point dans la direction visée.',
       layer: 'Calque : glissez pour le déplacer. Utilisez le panneau de droite pour le caler par points ou le redresser.',
     };
     this.app.hint(hints[t] || '');
@@ -177,6 +179,7 @@ export class Plan2D {
     for (const pp of p.photoPoints) if (dist(w, pp) < 12 / this.view.scale) return { type: 'photo', id: pp.id };
     for (const l of p.landmarks || []) if (dist(w, l) < 9 / this.view.scale) return { type: 'landmark', id: l.id };
     for (const pin of p.pins3d || []) if (dist(w, pin.pos) < 9 / this.view.scale) return { type: 'pin3d', id: pin.id };
+    for (const ph of p.photos || []) { const q = photoPos(ph); if (q && dist(w, q) < 10 / this.view.scale) return { type: 'shot', id: ph.id }; }
     for (const l of p.labels) {
       if (l.kind === 'dim') { if (projectOnSegment(w, l.a, l.b).d < tol) return { type: 'label', id: l.id }; }
       else if (Math.abs(w.x - l.x) < (l.text.length * 4 + 6) / this.view.scale && Math.abs(w.y - l.y) < 9 / this.view.scale) return { type: 'label', id: l.id };
@@ -186,13 +189,7 @@ export class Plan2D {
       const c = { x: wl.a.x + (wl.b.x - wl.a.x) * o.t, y: wl.a.y + (wl.b.y - wl.a.y) * o.t };
       if (dist(w, c) < Math.max(o.width / 2, tol)) return { type: 'opening', id: o.id };
     }
-    for (let i = p.volumes.length - 1; i >= 0; i--) {
-      const v = p.volumes[i];
-      const r = -v.rot * Math.PI / 180;
-      const dx = w.x - v.x, dy = w.y - v.y;
-      const lx = dx * Math.cos(r) - dy * Math.sin(r), ly = dx * Math.sin(r) + dy * Math.cos(r);
-      if (v.kind === 'cyl' ? Math.hypot(lx, ly) < v.w / 2 : (Math.abs(lx) < v.w / 2 && Math.abs(ly) < v.d / 2)) return { type: 'volume', id: v.id };
-    }
+    for (let i = p.volumes.length - 1; i >= 0; i--) if (pointInPolygon(w, footprint(p.volumes[i]))) return { type: 'volume', id: p.volumes[i].id };
     for (const wl of p.walls) if (projectOnSegment(w, wl.a, wl.b).d < wl.thickness / 2 + tol * 0.5) return { type: 'wall', id: wl.id };
     for (let i = p.rooms.length - 1; i >= 0; i--) if (pointInPolygon(w, p.rooms[i].points)) return { type: 'room', id: p.rooms[i].id };
     return null;
@@ -252,7 +249,8 @@ export class Plan2D {
       case 'select': {
         const h = this.hit(m);
         if (!h) { this.app.select(null); this.drag = { kind: 'pan', sx: m.sx, sy: m.sy, ox: this.view.ox, oy: this.view.oy }; return; }
-        if (h.type === 'pin3d') { const pin = p.pins3d.find(x => x.id === h.id); this.app.openPin(null, pin); return; }
+        if (h.type === 'pin3d') { const pin = p.pins3d.find(x => x.id === h.id); this.app.pinClick(null, pin); return; }
+        if (h.type === 'shot') { this.app.openPhotoItem({ kind: 'libre', ph: p.photos.find(x => x.id === h.id) }); return; }
         this.app.select(h.type, h.id);
         this.app.commit();
         this.drag = { kind: 'obj', h, start: m, orig: JSON.parse(JSON.stringify(this.app.getSel())), moved: false };
@@ -310,6 +308,14 @@ export class Plan2D {
         return;
       }
       case 'layer': this.layerDown(m, e); return;
+      case 'photoloc': {
+        const ph = p.photos?.find(x => x.id === this.app.locPhotoId); if (!ph) { this.done(); return; }
+        if (!this.locStart) { this.locStart = { x: m.x, y: m.y }; this.draw(); return; }
+        this.app.commit();
+        ph.x = +this.locStart.x.toFixed(2); ph.y = +this.locStart.y.toFixed(2); ph.yaw = Math.atan2(m.y - this.locStart.y, m.x - this.locStart.x);
+        this.locStart = null; this.app.changed(); this.done(); this.app.renderToolbar();
+        return;
+      }
     }
   }
 
@@ -322,6 +328,7 @@ export class Plan2D {
     if (d?.kind === 'obj') { this.dragObj(m, e); return; }
     if (this.draft) { this.refreshDraft(); return; }
     if (DRAFT_TOOLS.includes(this.tool)) { this.hover = this.infer(m); this.draw(); }
+    else if (this.tool === 'photoloc' && this.locStart) this.draw();
     else if (this.tool === 'layer' && this.layerMode !== 'move') { this.hover = { x: m.x, y: m.y }; this.draw(); }
     else this.hover = null;
     if (this.tool === 'select' && !d) {
@@ -712,15 +719,11 @@ export class Plan2D {
     }
     for (const v of p.volumes) {
       const c = this.toS(v);
-      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(v.rot * Math.PI / 180);
       ctx.fillStyle = (v.damage ? DAMAGE[v.damage].color : v.color) + 'CC';
       ctx.strokeStyle = '#131226'; ctx.lineWidth = 1;
-      ctx.beginPath();
-      if (v.kind === 'cyl') ctx.ellipse(0, 0, v.w / 2 * S, v.w / 2 * S, 0, 0, Math.PI * 2);
-      else ctx.rect(-v.w / 2 * S, -v.d / 2 * S, v.w * S, v.d * S);
+      ctx.beginPath(); footprint(v).forEach((q, i) => { const s2 = this.toS(q); i ? ctx.lineTo(s2.x, s2.y) : ctx.moveTo(s2.x, s2.y); }); ctx.closePath();
       ctx.fill(); ctx.stroke();
       if (sel?.type === 'volume' && sel.id === v.id) { ctx.strokeStyle = '#CE0019'; ctx.lineWidth = 2.5; ctx.stroke(); }
-      ctx.restore();
       if (S * Math.min(v.w, v.d) > 30) { ctx.fillStyle = '#fff'; ctx.font = '600 11px "Nunito Sans", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(v.name, c.x, c.y + 4); }
     }
     ctx.lineCap = 'square';
@@ -786,6 +789,16 @@ export class Plan2D {
       ctx.beginPath(); ctx.rect(sp.x - 8, sp.y - 8, 16, 16); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = '800 10px "Nunito Sans", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(pin.num, sp.x, sp.y + 3.5);
     }
+    // photos classiques localisées (appareil + direction de visée)
+    for (const ph of p.photos || []) {
+      const q = photoPos(ph); if (!q) continue;
+      const s = this.toS(q), yaw = photoYaw(ph);
+      if (yaw != null) { ctx.fillStyle = 'rgba(22,118,159,.18)'; ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.arc(s.x, s.y, 30, yaw - 0.4, yaw + 0.4); ctx.closePath(); ctx.fill(); }
+      ctx.fillStyle = ph.cam ? '#16769F' : '#4A4D63'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(s.x - 9, s.y - 6, 18, 13, 3); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(s.x, s.y + 0.5, 3.2, 0, 7); ctx.fill();
+    }
+    if (this.tool === 'photoloc' && this.locStart) { const a = this.toS(this.locStart); ctx.strokeStyle = '#16769F'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(this.mouse.sx, this.mouse.sy); ctx.stroke(); ctx.fillStyle = '#16769F'; ctx.beginPath(); ctx.arc(a.x, a.y, 6, 0, 7); ctx.fill(); }
     for (const pp of p.photoPoints) {
       const s = this.toS(pp);
       const isSel = sel?.type === 'photo' && sel.id === pp.id;
@@ -944,13 +957,14 @@ export class Plan2D {
 }
 
 // ---------------------------------------------------------------- utilitaires
+export function photoPos(ph) { return ph.cam ? { x: ph.cam.pos[0], y: ph.cam.pos[2] } : ph.x != null ? { x: ph.x, y: ph.y } : null; }
+export function photoYaw(ph) {
+  if (ph.cam) { const [x, y, z, w] = ph.cam.quat; const fx = -(2 * (x * z + w * y)), fz = -(1 - 2 * (x * x + y * y)); return Math.atan2(fz, fx); }
+  return ph.yaw ?? null;
+}
 function nearest(list, m, tol) { let best = null, bd = tol; for (const q of list) { const d = dist(q, m); if (d < bd) { bd = d; best = q; } } return best; }
 function norm(v) { const L = Math.hypot(v.x, v.y) || 1; return { x: v.x / L, y: v.y / L }; }
-export function volCorners(v) {
-  const r = v.rot * Math.PI / 180, cs = Math.cos(r), sn = Math.sin(r);
-  if (v.kind === 'cyl') return [];
-  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => ({ x: v.x + (i * v.w / 2) * cs - (j * v.d / 2) * sn, y: v.y + (i * v.w / 2) * sn + (j * v.d / 2) * cs }));
-}
+export function volCorners(v) { return v.kind === 'cyl' && !v.parts?.length ? [] : footprint(v); }
 const fmtNum = (v) => (Math.round(v * 100) / 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
 // « 4,5;3,2 » « 4.5;3.2 » « 4,5 x 3,2 » « 4.5 3.2 » → [4.5, 3.2]
 export function parseDims(s) {

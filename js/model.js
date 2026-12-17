@@ -39,7 +39,7 @@ export function newProject(name = 'Nouvelle affaire') {
     meta: { affaire: '', adresse: '', commune: '', dateSinistre: '', dateConstat: now.slice(0, 10), enqueteur: me.name || '', grade: me.grade || '', service: 'SDIS 33 – Recherche des causes et circonstances d\'incendie' },
     settings: { wallHeight: 2.5, wallThickness: 0.2, grid: 0.1, camHeight: 1.6, createWallsWithRoom: true },
     walls: [], openings: [], rooms: [], volumes: [], labels: [], photoPoints: [], figures: [], views: [],
-    pins3d: [], landmarks: [], layers: [], journal: [], tomb: {},
+    pins3d: [], landmarks: [], layers: [], journal: [], tomb: {}, photos: [],
     background: null,
     north: 0,
   });
@@ -48,7 +48,7 @@ export function newProject(name = 'Nouvelle affaire') {
 // Mise à niveau des affaires créées avec une version antérieure
 export function migrate(p) {
   if (!p) return p;
-  p.pins3d ||= []; p.landmarks ||= []; p.views ||= []; p.figures ||= []; p.layers ||= []; p.journal ||= []; p.tomb ||= {};
+  p.pins3d ||= []; p.landmarks ||= []; p.views ||= []; p.figures ||= []; p.layers ||= []; p.journal ||= []; p.tomb ||= {}; p.photos ||= [];
   // ancien calque unique → liste de calques
   if (p.background?.blobId) {
     const bg = p.background, r = (bg.rot || 0) * Math.PI / 180, s = bg.scale || 0.01;
@@ -104,7 +104,9 @@ export function collectBlobIds(p) {
     (pin.attachments || []).forEach(a => ids.add(a));
     if (pin.sketchBlobId) ids.add(pin.sketchBlobId);
   }
-  for (const f of p.figures) if (f.blobId) ids.add(f.blobId);
+  for (const f of p.figures) { if (f.blobId) ids.add(f.blobId); if (f.sketch?.bgBlobId) ids.add(f.sketch.bgBlobId); }
+  for (const pin of allPins(p)) { if (pin.sketch?.bgBlobId) ids.add(pin.sketch.bgBlobId); for (const i of Object.values(pin.photoInfo || {})) if (i?.annot?.blobId) ids.add(i.annot.blobId); }
+  for (const ph of p.photos || []) { if (ph.blobId) ids.add(ph.blobId); if (ph.annot?.blobId) ids.add(ph.annot.blobId); }
   for (const v of p.views || []) if (v.photoBlobId) ids.add(v.photoBlobId);
   return [...ids];
 }

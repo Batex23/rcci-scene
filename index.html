@@ -40,6 +40,7 @@
   <button role="tab" data-view="plan" class="tab active">Plan 2D</button>
   <button role="tab" data-view="3d" class="tab">Vue 3D</button>
   <button role="tab" data-view="pano" class="tab">Photo 360°</button>
+  <button role="tab" data-view="photos" class="tab">Photos</button>
   <div class="tabs-sp"></div>
   <span class="hint" id="statusHint"></span>
   <button class="btn bleu small" id="btnExtract" title="Capture la vue courante comme figure du rapport">📷 Extraire vers le rapport</button>
@@ -50,8 +51,9 @@
   <section class="stage">
     <div class="view" id="view-plan"><canvas id="planCanvas"></canvas><div class="overlay-info" id="planInfo"></div>
       <label class="vcb hidden" id="vcb"><span id="vcbLbl">Longueur</span><input id="vcbIn" autocomplete="off" spellcheck="false" aria-label="Valeur saisie"></label></div>
-    <div class="view hidden" id="view-3d"><div id="threeHost" class="three-host"></div><img id="matchOverlay" class="match-overlay hidden" alt=""><div class="overlay-info" id="info3d"></div></div>
+    <div class="view hidden" id="view-3d"><div id="threeHost" class="three-host"></div><label class="vcb hidden" id="vcb3d"><span>Distance</span><input readonly aria-label="Distance"></label><img id="matchOverlay" class="match-overlay hidden" alt=""><div class="overlay-info" id="info3d"></div></div>
     <div class="view hidden" id="view-pano"><div id="panoHost" class="three-host"></div><div id="panoPins" class="pano-pins"></div><div class="overlay-info" id="panoInfo"></div><div id="panoEmpty" class="empty hidden"></div></div>
+    <div class="view hidden scrollview" id="view-photos"></div>
   </section>
   <aside class="panel" id="panel" aria-label="Propriétés"></aside>
 </main>

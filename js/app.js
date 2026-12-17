@@ -9,6 +9,10 @@ import { Plan2D } from './plan2d.js';
 import { View3D, pinColor } from './view3d.js';
 import { Pano } from './pano.js';
 import { openSketch } from './sketch.js';
+import { PhotosView } from './photos.js';
+import { calibratePhoto } from './photocal.js';
+import { worldToLonLat } from './pano.js';
+import { syncDims, scaleParts, legacyParts, bbox } from './mesh.js';
 import { demoProject } from './demo.js';
 
 const $ = (s) => document.querySelector(s);
@@ -41,6 +45,9 @@ const ICON = {
   pin3d: '<path d="M12 14V4"/><circle cx="12" cy="4" r="2"/><path d="M4 16l8 4 8-4-8-4z"/>',
   rect: '<rect x="4" y="6" width="16" height="12"/><path d="M4 6l3-2M20 6l-3-2" opacity=".0"/>',
   layer: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  push: '<rect x="5" y="12" width="14" height="8"/><path d="M12 3v7M9 6l3-3 3 3"/>',
+  prism: '<path d="M4 18h16L12 5z"/><path d="M12 5v13"/>',
+  exit: '<path d="M14 4h5v16h-5"/><path d="M10 8l-4 4 4 4M6 12h10"/>',
   objet: '<path d="M4 18l8 3 8-3V9l-8-3-8 3z"/><path d="M4 9l8 3 8-3M12 12v9"/><circle cx="19" cy="4" r="2"/>',
 };
 
@@ -51,6 +58,7 @@ class App {
     this.plan = new Plan2D($('#planCanvas'), this);
     this.v3 = new View3D($('#threeHost'), this);
     this.pano = new Pano($('#panoHost'), $('#panoPins'), this);
+    this.photosView = new PhotosView($('#view-photos'), this);
     this.save = debounce(() => this._save(), 600);
     this._bindChrome();
   }
@@ -248,6 +256,126 @@ class App {
     toast(`Fusion terminée : ${added} élément(s) ajouté(s), ${updated} mis à jour.`, 4500);
   }
 
+  // ------------------------------------------------------------------ Indices : clic = fiche, double-clic = photo 360°
+  pinClick(pp, pin) {
+    clearTimeout(this._pinT);
+    if (this._pinLast === pin.id && Date.now() - this._pinAt < 350) { this._pinLast = null; this.open360ForPin(pp, pin); return; }
+    this._pinLast = pin.id; this._pinAt = Date.now();
+    this._pinT = setTimeout(() => { this._pinLast = null; this.openPin(pp, pin); }, 320);
+  }
+  // point 360° le plus pertinent pour voir un endroit de la maquette
+  bestPointFor(W) {
+    let best = null;
+    for (const pp of this.p.photoPoints) {
+      if (!pp.photoBlobId) continue;
+      const d = Math.hypot(pp.x - W.x, pp.y - W.y) * (pp.calib?.length ? 0.8 : 1);
+      if (!best || d < best.d) best = { pp, d };
+    }
+    return best?.pp || null;
+  }
+  async open360ForPin(pp, pin) {
+    if (pp) return this.openPano(pp.id, pin.id);
+    const target = this.bestPointFor(pin.pos);
+    if (!target) { toast('Aucune photo 360° dans l\'affaire : la fiche de l\'indice s\'ouvre.'); return this.openPin(null, pin); }
+    this.selPinId = pin.id;
+    await this.openPano(target.id);
+    const ll = worldToLonLat(target, pin.pos); this.pano.lookAt(ll.lon, ll.lat);
+  }
+
+  // ------------------------------------------------------------------ Photos
+  async openPhotoItem(it) {
+    if (!it) return;
+    if (it.kind === '360') return this.openPano(it.pp.id);
+    if (it.kind === 'expertise') return this.open360ForPin(it.pp, it.pin);
+    const ph = it.ph; if (!ph) return;
+    if (ph.is360 && !ph.cam) return this.photoToPoint(ph);
+    let W = null;
+    if (ph.cam) { const [x, y, z, w] = ph.cam.quat; const fx = -(2 * (x * z + w * y)), fy = -2 * (y * z - w * x), fz = -(1 - 2 * (x * x + y * y)); W = { x: ph.cam.pos[0] + fx * 2.5, y: ph.cam.pos[2] + fz * 2.5, z: Math.max(0, ph.cam.pos[1] + fy * 2.5) }; }
+    else if (ph.x != null) W = { x: ph.x + Math.cos(ph.yaw || 0) * 2, y: ph.y + Math.sin(ph.yaw || 0) * 2, z: 1 };
+    const target = W && this.bestPointFor(W);
+    if (target) { await this.openPano(target.id); const ll = worldToLonLat(target, W); this.pano.lookAt(ll.lon, ll.lat); toast(`Vue 360° ${target.name}, tournée vers la photo « ${ph.name} ».`); return; }
+    if (ph.cam) return this.viewPhotoIn3D(ph);
+    this.openGallery([ph.annot?.blobId || ph.blobId], { [ph.annot?.blobId || ph.blobId]: { caption: ph.caption, name: ph.name, date: ph.date } }, 0, ph.name);
+    if (ph.x == null) toast('Localisez la photo sur le plan (onglet Photos) pour l\'ouvrir dans la vue 360° la plus proche.', 4500);
+  }
+  async annotatePhoto(it) {
+    const holder = it.kind === 'expertise' ? it.info : it.ph;
+    const orig = it.origId || it.ph?.blobId;
+    const prev = holder.annot;
+    const camera = it.ph?.cam ? it.ph.cam : null;
+    const res = await openSketch({ title: 'Annoter – ' + (it.name || holder.name || 'photo'), background: await blobURL(orig), shapes: prev?.shapes || [], camera });
+    if (!res) return;
+    this.commit();
+    holder.annot = { blobId: await putBlob(res.blob), shapes: res.shapes };
+    this.changed(); if (this.view === 'photos') this.photosView.render();
+    toast('Annotation enregistrée (la photo d\'origine est conservée).');
+  }
+  locatePhoto(ph) { this.locPhotoId = ph.id; this.setView('plan'); this.plan.setTool('photoloc'); this.renderToolbar(); }
+  async calibratePhotoItem(ph) {
+    if (!this.p.walls.length && !this.p.volumes.length && !this.p.landmarks.length) return toast('Il faut d\'abord une maquette (murs, objets ou repères) pour caler la photo.');
+    const was = this.view; if (was !== '3d') { this.setView('3d'); await new Promise(r => setTimeout(r, 300)); }
+    this.commit();
+    const ok = await calibratePhoto(this, ph);
+    if (ok) { this.changed(); this.viewPhotoIn3D(ph); } else { this.dropCommit(); if (was === 'photos') this.setView('photos'); }
+  }
+  async viewPhotoIn3D(ph) {
+    if (this.view !== '3d') this.setView('3d');
+    this.v3.setViewFromCam(ph.cam);
+    await this.matchPhoto({ photoBlobId: ph.annot?.blobId || ph.blobId, opacity: 0.6 });
+    this.hint(`Vue depuis la photo « ${ph.name} ». Réglez la transparence dans le panneau ; « Croquis 3D » pour dessiner dans sa perspective.`);
+  }
+  photoToPoint(ph) {
+    this.commit();
+    const num = Math.max(0, ...this.p.photoPoints.map(x => x.num)) + 1;
+    const c = ph.x != null ? { x: ph.x, y: ph.y } : this.plan.toW(this.plan.w / 2, this.plan.h / 2);
+    const pp = { id: uid('pp'), num, name: 'P' + num, x: c.x, y: c.y, camHeight: this.p.settings.camHeight, yaw: ph.yaw || 0, photoBlobId: ph.blobId, photoDate: ph.date, comment: ph.caption, pins: [], calib: [] };
+    this.p.photoPoints.push(pp); this.p.photos = this.p.photos.filter(x => x !== ph);
+    this.ppId = pp.id; this.changed(); this.openPano(pp.id);
+    toast(`Photo 360° placée comme point ${pp.name}. Déplacez-le sur le plan puis calez-le sur la maquette.`, 4500);
+  }
+  async photoToReport(it) {
+    const blobId = it.kind === '360' ? null : (it.info?.annot?.blobId || it.ph?.annot?.blobId || it.origId || it.blobId);
+    if (it.kind === '360') { await this.openPano(it.pp.id); return this.extract(); }
+    await this.addFigure(null, it.get() || it.name, 'photo', { photo: it.key }, blobId);
+    toast('Photo ajoutée aux figures du rapport.');
+  }
+
+  // ------------------------------------------------------------------ Objet 3D isolé
+  onGroupChange() {
+    this.renderToolbar(); this.refreshPanel();
+    if (this.v3.edit) this.hint('Objet isolé : cliquez une face, une arête ou un sommet. P = pousser/tirer (Ctrl = extruder), G/R/S = déplacer/pivoter/échelle, double-clic = toute la pièce, Échap ou double-clic dans le vide pour sortir.');
+    else this.hint('Double-cliquez un objet pour l\'isoler et retravailler sa forme.');
+  }
+  groupPanel() {
+    const v = this.v3.vol(); const sec = h('section', {});
+    if (!v) return sec;
+    const E = this.v3.edit, info = this.v3.selectionInfo(), part = E.sel ? this.v3.part(E.sel.partId) : null;
+    sec.append(h('h3', {}, 'Objet « ' + v.name + ' »'),
+      this.txt('Nom de l\'objet', v, 'name'),
+      h('p', { class: 'hint' }, 'Objet isolé, comme un groupe SketchUp : seules ses pièces sont modifiables, le reste de la scène est estompé.'),
+      info ? h('div', { class: 'sel-info' }, h('b', {}, info.label), ' : ', info.value) : h('p', { class: 'hint' }, 'Rien de sélectionné.'));
+    if (part) {
+      const col = h('input', { type: 'color', value: part.color || v.color || '#8C7B6B', style: { height: '30px', padding: '2px' } });
+      col.onchange = () => { this.commit(); part.color = col.value; this.v3.refreshGroup(); this.changed(); };
+      const pn = h('input', { value: part.name || '' }); pn.onchange = () => { this.commit(); part.name = pn.value; this.changed(); };
+      sec.append(h('div', { class: 'row2' }, h('label', { class: 'field' }, h('span', {}, 'Nom de la pièce'), pn), h('label', { class: 'field' }, h('span', {}, 'Couleur'), col)),
+        h('div', { class: 'btns' },
+          E.sel.kind === 'face' ? h('button', { class: 'btn small', onclick: () => this.v3.splitSelectedFace() }, '✂ Couper la face en deux') : null,
+          E.sel.kind === 'face' ? h('button', { class: 'btn small', onclick: () => this.v3.setEditTool('push') }, '⇕ Pousser / tirer') : null,
+          h('button', { class: 'btn small', onclick: () => { E.sel = { partId: part.id, kind: 'part' }; this.v3.afterEditSelect(); } }, 'Sélectionner la pièce'),
+          h('button', { class: 'btn small', onclick: () => this.v3.duplicatePart() }, 'Dupliquer la pièce'),
+          h('button', { class: 'btn small danger', onclick: () => this.v3.deleteSelection() }, 'Supprimer la pièce')));
+    }
+    const list = h('div', { class: 'list' });
+    v.parts.forEach((pt, i) => list.append(h('div', { class: 'li' + (E.sel?.partId === pt.id ? ' sel' : ''), onclick: () => { E.sel = { partId: pt.id, kind: 'part' }; this.v3.afterEditSelect(); } },
+      h('i', { class: 'sw', style: { background: pt.color || v.color } }), h('span', { class: 't' }, pt.name || 'Pièce ' + (i + 1)), h('span', { class: 's' }, pt.faces.length + ' faces'))));
+    sec.append(h('h4', { style: { margin: '12px 0 6px' } }, 'Pièces de l\'objet'), list,
+      h('div', { class: 'btns', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: () => this.v3.addPart('box') }, '+ Bloc'), h('button', { class: 'btn small', onclick: () => this.v3.addPart('cyl') }, '+ Cylindre'), h('button', { class: 'btn small', onclick: () => this.v3.addPart('prism') }, '+ Prisme')),
+      h('div', { class: 'hint', style: { marginTop: '10px' } }, h('b', {}, 'Raccourcis : '), 'P pousser/tirer (Ctrl = nouvelle extrusion, tapez une distance puis Entrée) · G déplacer · R pivoter · S échelle · Suppr supprimer la pièce · Espace sélection · Échap sortir.'),
+      h('div', { class: 'btns', style: { marginTop: '10px' } }, h('button', { class: 'btn primary small', onclick: () => this.v3.exitGroup() }, 'Terminer l\'objet')));
+    return sec;
+  }
+
   openReport() {
     this._save();
     const w = window.open('rapport.html?p=' + this.p.id, 'rapport_' + this.p.id, 'width=1180,height=900');
@@ -274,11 +402,14 @@ class App {
   setView(v) {
     this.view = v;
     document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
-    ['plan', '3d', 'pano'].forEach(k => $('#view-' + k).classList.toggle('hidden', k !== v));
+    ['plan', '3d', 'pano', 'photos'].forEach(k => $('#view-' + k).classList.toggle('hidden', k !== v));
+    $('#btnExtract').classList.toggle('hidden', v === 'photos');
     this.v3.setActive(v === '3d'); this.pano.setActive(v === 'pano');
     if (v === 'plan') { this.plan.resize(); this.plan.setTool(this.plan.tool); }
     if (v === '3d') { if (this.v3.dirty) this.v3.rebuild(); if (!this._framed) { this.v3.frame(); this._framed = true; } this.hint('Clic gauche = tourner, clic droit = déplacer, molette = zoom. Cliquez un volume pour le manipuler (G déplacer, R pivoter, S étirer).'); }
     if (v === 'pano') this.loadPano();
+    if (v === 'photos') { this.photosView.render(); this.hint('Toutes les photos de l\'affaire. Cliquez une miniature pour ouvrir la vue 360° correspondante.'); }
+    if (v !== '3d' && this.v3.edit) this.v3.exitGroup();
     this.renderToolbar(); this.refreshPanel();
   }
   hint(t) { $('#statusHint').textContent = t; $('#statusHint').title = t; }
@@ -297,6 +428,17 @@ class App {
         btn('label', 'Étiquette', set('label'), T === 'label'), btn('dim', 'Cote', set('dim'), T === 'dim'),
         btn('layer', 'Calques', () => { if (!this.p.layers.length) this.addLayer(); else { this.activeLayerId ||= this.p.layers.at(-1).id; this.plan.setLayerMode('move'); this.renderToolbar(); this.refreshPanel(); } }, T === 'layer'),
         ...sep(), btn('fit', 'Recadrer', () => this.plan.fit()), btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()));
+    } else if (this.view === 'photos') {
+      tb.append(btn('photo', 'Importer', () => this.photosView.importFiles()), ...sep(), btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()));
+    } else if (this.view === '3d' && this.v3.edit) {
+      const E = this.v3.edit, T = E.tool, tm = E.tool === 'move' ? this.v3.tc.mode : null;
+      tb.append(btn('select', 'Sélection (Espace)', () => this.v3.setEditTool('select'), T === 'select'),
+        btn('push', 'Pousser / tirer (P)', () => this.v3.setEditTool('push'), T === 'push'),
+        btn('move', 'Déplacer (G)', () => this.v3.setEditTool('move', 'translate'), tm === 'translate'),
+        btn('rotate', 'Pivoter (R)', () => this.v3.setEditTool('move', 'rotate'), tm === 'rotate'),
+        btn('scale', 'Échelle (S)', () => this.v3.setEditTool('move', 'scale'), tm === 'scale'), ...sep('Pièces'),
+        btn('box', 'Bloc', () => this.v3.addPart('box')), btn('cyl', 'Cylindre', () => this.v3.addPart('cyl')), btn('prism', 'Prisme', () => this.v3.addPart('prism')), ...sep(),
+        btn('undo', 'Annuler', () => this.undo()), btn('exit', 'Fermer l\'objet', () => this.v3.exitGroup()));
     } else if (this.view === '3d') {
       const M = this.v3.mode === 'pin' ? 'pin' : this.v3.tc.mode;
       const tm = (m) => () => { this.v3.mode = 'edit'; this.v3.tc.setMode(m); this.hint('Cliquez un volume pour le manipuler (G déplacer, R pivoter, S étirer).'); this.renderToolbar(); };
@@ -306,7 +448,7 @@ class App {
         btn('pin3d', 'Indice sur la maquette', () => { this.v3.mode = 'pin'; this.select(null); this.hint('Cliquez sur un mur, un sol ou un volume pour y poser un indice (avec photos d\'expertise).'); this.renderToolbar(); }, M === 'pin'), ...sep('Ajouter'),
         btn('box', 'Bloc', () => this.addVolume('box')), btn('cyl', 'Cylindre', () => this.addVolume('cyl')), ...sep('Caméra'),
         btn('fit', 'Recadrer', () => this.v3.frame()), btn('top', 'Dessus', () => this.v3.topView()),
-        btn('calib', 'Calage photo', () => this.matchPhoto()), ...sep(),
+        btn('calib', 'Calage photo', () => this.matchPhoto()), btn('sketch', 'Croquis 3D', () => this.sketch3D()), ...sep(),
         btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()));
     } else {
       const M = this.pano.mode;
@@ -482,7 +624,7 @@ class App {
     const img = h('img', { class: 'gal-img', alt: '' }), cap = h('div', { class: 'pv-cap' }), count = h('b', {});
     const thumbs = h('div', { class: 'pv-thumbs' });
     const show = async () => {
-      img.src = await blobURL(ids[i]); cap.textContent = info[ids[i]]?.caption || '';
+      img.src = await blobURL(info[ids[i]]?.annot?.blobId || ids[i]); cap.textContent = (info[ids[i]]?.caption || '') + (info[ids[i]]?.annot ? '  (annotée)' : '');
       count.textContent = `${i + 1} / ${ids.length}`;
       thumbs.querySelectorAll('img').forEach((t, k) => t.classList.toggle('on', k === i));
     };
@@ -501,12 +643,13 @@ class App {
         h('p', { class: 'hint' }, this.pinWhere(pp, pin)),
         pin.author ? h('p', { class: 'hint' }, 'Saisi par ' + pin.author + (pin.createdAt ? ' le ' + new Date(pin.createdAt).toLocaleDateString('fr-FR') : '')) : null));
     await show();
-    const actions = [{ label: 'Modifier', value: 'edit' }];
+    const actions = [{ label: '✎ Annoter cette photo', value: 'annot' }, { label: 'Modifier', value: 'edit' }];
     if (pp && this.view !== 'pano') actions.push({ label: 'Voir dans la photo 360°', value: '360' });
     if (!pp) actions.push({ label: 'Voir sur la maquette', value: '3d' });
     actions.push({ label: 'Envoyer au rapport', class: 'bleu', value: 'report' }, { label: 'Fermer', class: 'primary', value: null });
     const r = await modal({ title: `Indice ${pin.num}`, body, large: true, actions });
     document.removeEventListener('keydown', key);
+    if (r === 'annot') { const id = ids[i]; await this.annotatePhoto({ kind: 'expertise', pin, pp, info: (pin.photoInfo[id] ||= {}), origId: id }); return this.pinViewer(pp, pin); }
     if (r === 'edit') this.editPin(pp, pin);
     if (r === '360') this.openPano(pp.id, pin.id);
     if (r === '3d') { this.setView('3d'); this.v3.focusPin(pin); this.v3.rebuild(); }
@@ -583,15 +726,23 @@ class App {
       renderThumbs();
     };
     renderThumbs();
+    let sketchData = pin.sketch || null;
     const doSketch = async (mode) => {
-      let bgd = null;
+      let bgd = null, camera = null, shapes = [];
       if (mode === 'view') {
-        if (pp) { this.pano.lookAt(pin.lon, pin.lat); bgd = this.pano.snapshot({ pins: true }); }
-        else { this.v3.focusPin(pin); bgd = this.v3.snapshot(); }
+        if (pp) { this.pano.lookAt(pin.lon, pin.lat); bgd = this.pano.snapshot({ pins: true }); camera = this.pano.camDesc(); }
+        else { const was = this.v3.active; this.v3.setActive(true); this.v3.focusPin(pin); bgd = this.v3.snapshot(); camera = this.v3.camDesc(); this.v3.setActive(was); }
       }
-      if (mode === 'edit' && sketchId) bgd = await blobURL(sketchId);
-      const b = await openSketch({ title: `Croquis – indice ${pin.num}`, background: bgd });
-      if (b) { sketchId = await putBlob(b); renderThumbs(); }
+      if (mode === 'edit') {
+        if (sketchData) { bgd = sketchData.bgBlobId ? await blobURL(sketchData.bgBlobId) : null; shapes = sketchData.shapes || []; camera = sketchData.camera || null; }
+        else if (sketchId) bgd = await blobURL(sketchId);
+      }
+      const res = await openSketch({ title: `Croquis – indice ${pin.num}`, background: bgd, shapes, camera });
+      if (!res) return;
+      sketchId = await putBlob(res.blob);
+      const bgBlobId = mode === 'edit' ? sketchData?.bgBlobId || null : bgd ? await putBlob(dataURLtoBlob(bgd)) : null;
+      sketchData = { bgBlobId, shapes: res.shapes, camera };
+      renderThumbs();
     };
     const photosField = h('div', { class: 'field dropzone' }, h('span', {}, 'Photos d\'expertise'), thumbs,
       h('div', {}, h('button', { class: 'btn small', onclick: async () => addFiles(await pickFile('image/*', true)) }, '+ Ajouter des photos')));
@@ -605,9 +756,9 @@ class App {
       h('div', { class: 'field' }, h('span', {}, 'Croquis / schéma'), sketchBox, h('div', { class: 'btns', style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
         h('button', { class: 'btn small', onclick: () => doSketch('view') }, pp ? '✎ Dessiner sur la vue 360°' : '✎ Dessiner sur la vue 3D'),
         h('button', { class: 'btn small', onclick: () => doSketch('blank') }, '✎ Schéma sur fond quadrillé'),
-        sketchId ? h('button', { class: 'btn small', onclick: () => doSketch('edit') }, '✎ Reprendre le croquis') : null)),
+        h('button', { class: 'btn small', onclick: () => doSketch('edit') }, '✎ Reprendre le croquis'))),
       h('p', { class: 'hint' }, this.pinWhere(pp, pin)));
-    const apply = () => { pin.title = title.value; pin.category = cat.value; pin.text = text.value; pin.attachments = att; pin.photoInfo = info; pin.sketchBlobId = sketchId; };
+    const apply = () => { pin.title = title.value; pin.category = cat.value; pin.text = text.value; pin.attachments = att; pin.photoInfo = info; pin.sketchBlobId = sketchId; pin.sketch = sketchId ? sketchData : null; };
     const r = await modal({
       title: `Indice ${pin.num}` + (pp ? '' : ' · maquette 3D'), body, actions: [
         { label: 'Supprimer', class: 'danger', value: 'delete' },
@@ -673,18 +824,34 @@ class App {
     });
     if (!r) return;
     let blob = dataURLtoBlob(data);
-    if (r === 'sketch') { const b = await openSketch({ title: 'Annoter la figure', background: data }); if (!b) return; blob = b; }
+    let sk = null;
+    if (r === 'sketch') {
+      const camera = kind === '3d' ? this.v3.camDesc() : kind === '360' ? this.pano.camDesc() : null;
+      const res = await openSketch({ title: 'Annoter la figure', background: data, camera }); if (!res) return;
+      blob = res.blob; sk = { bgBlobId: await putBlob(dataURLtoBlob(data)), shapes: res.shapes, camera };
+    }
     const f = await this.addFigure(blob, caption.value, kind, { view: kind === '3d' ? this.v3.getView() : null });
-    f.source = source.value; this._save();
+    f.source = source.value; if (sk) f.sketch = sk; this._save();
     toast('Figure ajoutée à la bibliothèque du rapport');
   }
 
   async sketchOnView() {
     const pp = this.currentPP(); if (!pp?.photoBlobId) return toast('Aucune photo affichée');
-    const b = await openSketch({ title: 'Croquis sur la vue ' + pp.name, background: this.pano.snapshot({ pins: true }) });
-    if (!b) return;
+    const bgd = this.pano.snapshot({ pins: true }), camera = this.pano.camDesc();
+    const res = await openSketch({ title: 'Croquis sur la vue ' + pp.name, background: bgd, camera });
+    if (!res) return;
     const r = await prompt('Légende', [{ key: 'c', label: 'Légende de la figure', value: 'Annotation de la vue 360° ' + pp.name }]);
-    await this.addFigure(b, r?.c || 'Croquis', 'croquis', { ppId: pp.id });
+    const f = await this.addFigure(res.blob, r?.c || 'Croquis', 'croquis', { ppId: pp.id });
+    f.sketch = { bgBlobId: await putBlob(dataURLtoBlob(bgd)), shapes: res.shapes, camera }; this._save();
+    toast('Croquis ajouté à la bibliothèque du rapport');
+  }
+  async sketch3D() {
+    const bgd = this.v3.snapshot(this.match ? $('#matchOverlay') : null, this.match?.opacity), camera = this.v3.camDesc();
+    const res = await openSketch({ title: 'Croquis 3D sur la vue', background: bgd, camera });
+    if (!res) return;
+    const r = await prompt('Légende', [{ key: 'c', label: 'Légende de la figure', value: 'Croquis sur la restitution 3D' }]);
+    const f = await this.addFigure(res.blob, r?.c || 'Croquis 3D', 'croquis', { view: this.v3.getView() });
+    f.sketch = { bgBlobId: await putBlob(dataURLtoBlob(bgd)), shapes: res.shapes, camera }; this._save();
     toast('Croquis ajouté à la bibliothèque du rapport');
   }
 
@@ -696,6 +863,8 @@ class App {
     const token = (this._panelToken = (this._panelToken || 0) + 1);
     const frag = document.createDocumentFragment();
     if (this.view === 'pano') frag.append(...this.panoPanel());
+    else if (this.view === 'photos') frag.append(...this.photosView.panel());
+    else if (this.view === '3d' && this.v3.edit) frag.append(this.groupPanel());
     else {
       const o = this.getSel();
       if (o) frag.append(this.propsPanel(o));
@@ -752,8 +921,9 @@ class App {
         this.sel_('État lors du sinistre', o, 'state', [{ v: '', label: 'Non renseigné' }, { v: 'ouvert', label: 'Ouvert' }, { v: 'ferme', label: 'Fermé' }, { v: 'brise', label: 'Bris de vitrage' }, { v: 'force', label: 'Forcé / effraction' }, { v: 'secours', label: 'Ouvert par les secours' }]));
     } else if (s === 'volume') {
       sec.append(this.txt('Nom', o, 'name'),
-        this.sel_('Forme', o, 'kind', [{ v: 'box', label: 'Bloc' }, { v: 'cyl', label: 'Cylindre' }]),
-        h('div', { class: 'row3' }, this.num('Largeur', o, 'w'), this.num('Profondeur', o, 'd'), this.num('Hauteur', o, 'h')),
+        o.parts?.length ? h('p', { class: 'hint' }, `Objet composé de ${o.parts.length} pièce(s).`) : this.sel_('Forme', o, 'kind', [{ v: 'box', label: 'Bloc' }, { v: 'cyl', label: 'Cylindre' }]),
+        h('div', { class: 'btns', style: { marginBottom: '8px' } }, h('button', { class: 'btn small primary', onclick: () => { if (this.view !== '3d') this.setView('3d'); this.v3.enterGroup(o.id); this.v3.focusVolume(o); } }, '✎ Modifier la forme (double-clic en 3D)')),
+        h('div', { class: 'row3' }, ...['w', 'd', 'h'].map((k, i) => this.num(['Largeur', 'Profondeur', 'Hauteur'][i], o, k, { after: o.parts?.length ? (v) => { const cur = bbox(o.parts).size[{ w: 0, h: 1, d: 2 }[k]] || 1; const f = v / cur; scaleParts(o, k === 'w' ? f : 1, k === 'h' ? f : 1, k === 'd' ? f : 1); } : null }))),
         h('div', { class: 'row3' }, this.num('X', o, 'x'), this.num('Y', o, 'y'), this.num('Altitude', o, 'elev')),
         this.num('Rotation', o, 'rot', { step: 1, unit: '°' }),
         h('div', { class: 'row2' }, this.color('Couleur', o, 'color'), this.num('Opacité', o, 'opacity', { step: 0.1, min: 0.1, max: 1 })),
@@ -892,7 +1062,7 @@ class App {
   }
   pinsSection(items, title, empty) {
     const list = h('div', { class: 'list' });
-    for (const { pin, pp } of items) list.append(h('div', { class: 'li' + (this.selPinId === pin.id ? ' sel' : ''), onclick: () => { this.selPinId = pin.id; if (pp) this.pano.lookAt(pin.lon, pin.lat); else if (this.view === '3d') this.v3.focusPin(pin); this.refreshPanel(); if (!pp) this.v3.rebuild(); }, ondblclick: () => this.editPin(pp, pin) },
+    for (const { pin, pp } of items) list.append(h('div', { class: 'li' + (this.selPinId === pin.id ? ' sel' : ''), onclick: () => { this.selPinId = pin.id; if (pp) this.pano.lookAt(pin.lon, pin.lat); else if (this.view === '3d') this.v3.focusPin(pin); this.refreshPanel(); if (!pp) this.v3.rebuild(); }, ondblclick: () => this.open360ForPin(pp, pin) },
       h('span', { class: 'n', style: { background: pinColor(pin) } }, pin.num), h('span', { class: 't' }, pin.title),
       pin.attachments?.length ? h('button', { class: 'btn ghost small', title: 'Voir les photos d\'expertise', onclick: (e) => { e.stopPropagation(); this.pinViewer(pp, pin); } }, '📷 ' + pin.attachments.length) : null,
       h('button', { class: 'btn ghost small', title: 'Modifier', onclick: (e) => { e.stopPropagation(); this.editPin(pp, pin); } }, '✎')));
@@ -918,6 +1088,7 @@ class App {
       h('p', {}, h('b', {}, state), n ? h('span', { class: 'hint' }, ` Écart moyen ${mean.toFixed(1)}°.`) : null),
       list,
       h('label', { style: { display: 'flex', gap: '6px', fontSize: '13px', margin: '8px 0' } }, lock, 'Hauteur de l\'appareil mesurée (ne pas la recalculer)'),
+      h('label', { style: { display: 'flex', gap: '6px', fontSize: '13px', margin: '0 0 8px' } }, h('input', { type: 'checkbox', checked: !!this.pano.calibObjects, onchange: e => { this.pano.calibObjects = e.target.checked; } }), 'Proposer aussi les angles des objets 3D'),
       h('div', { class: 'btns' },
         n ? h('button', { class: 'btn small danger', onclick: () => { this.commit(); pp.calib = []; this.changed(); this.pano.buildOverlay(); } }, 'Effacer les points') : null,
         h('button', { class: 'btn small primary', onclick: () => this.setPanoMode('nav') }, 'Terminer')));
@@ -1033,15 +1204,22 @@ class App {
     if (!this.p.figures.length) list.append(h('p', { class: 'hint' }, 'Utilisez « Extraire vers le rapport » pour capturer une vue (plan, 3D, 360°). Les figures apparaissent ici et dans la fenêtre du rapport.'));
     return h('section', {}, h('h3', {}, 'Figures pour le rapport ', h('span', { class: 'tag' }, this.p.figures.length)), list,
       h('div', { class: 'btns', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: async () => {
-        const b = await openSketch({ title: 'Schéma libre' }); if (!b) return;
+        const res = await openSketch({ title: 'Schéma libre' }); if (!res) return;
         const r = await prompt('Légende', [{ key: 'c', label: 'Légende de la figure', value: 'Schéma de principe' }]);
-        this.addFigure(b, r?.c || 'Schéma', 'croquis');
+        const f = await this.addFigure(res.blob, r?.c || 'Schéma', 'croquis'); f.sketch = { bgBlobId: null, shapes: res.shapes, camera: null }; this._save();
       } }, '✎ Schéma libre'), h('button', { class: 'btn small primary', onclick: () => this.openReport() }, 'Ouvrir le rapport ↗')));
   }
   async editFigure(f) {
     const cap = h('textarea', { rows: 2 }, f.caption), src = h('input', { value: f.source || '' });
     const r = await modal({ title: 'Figure', body: h('div', {}, h('img', { src: await blobURL(f.blobId), style: { width: '100%', borderRadius: '6px', marginBottom: '10px' } }), h('label', { class: 'field' }, h('span', {}, 'Légende'), cap), h('label', { class: 'field' }, h('span', {}, 'Source'), src)),
-      actions: [{ label: 'Supprimer', class: 'danger', value: 'del' }, { label: 'Annuler', value: null }, { label: 'Enregistrer', class: 'primary', value: 'ok' }] });
+      actions: [{ label: 'Supprimer', class: 'danger', value: 'del' }, { label: f.sketch ? '✎ Reprendre le croquis' : '✎ Annoter', value: 'sketch' }, { label: 'Annuler', value: null }, { label: 'Enregistrer', class: 'primary', value: 'ok' }] });
+    if (r === 'sketch') {
+      const sk = f.sketch || { bgBlobId: f.blobId, shapes: [], camera: null };
+      const res = await openSketch({ title: 'Croquis – ' + f.caption.slice(0, 40), background: sk.bgBlobId ? await blobURL(sk.bgBlobId) : null, shapes: sk.shapes, camera: sk.camera });
+      if (!res) return;
+      f.blobId = await putBlob(res.blob); f.sketch = { ...sk, shapes: res.shapes };
+      await this._save(); this.refreshPanel(); channel.postMessage({ type: 'figure', projectId: this.p.id }); return;
+    }
     if (r === 'del') { this.p.figures = this.p.figures.filter(x => x !== f); }
     else if (r === 'ok') { f.caption = cap.value; f.source = src.value; }
     else return;

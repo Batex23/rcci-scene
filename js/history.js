@@ -5,7 +5,7 @@
 import { db, uid } from './db.js';
 import { auth } from './backend.js';
 
-const COLS = { walls: 'Mur', openings: 'Ouverture', rooms: 'Pièce', volumes: 'Volume', labels: 'Annotation', photoPoints: 'Point 360°', pins3d: 'Indice 3D', landmarks: 'Repère', figures: 'Figure', layers: 'Calque', views: 'Vue' };
+const COLS = { walls: 'Mur', openings: 'Ouverture', rooms: 'Pièce', volumes: 'Volume', labels: 'Annotation', photoPoints: 'Point 360°', pins3d: 'Indice 3D', landmarks: 'Repère', figures: 'Figure', layers: 'Calque', views: 'Vue', photos: 'Photo' };
 const label = (col, o) => o?.name || o?.title || o?.caption?.slice(0, 50) || o?.text?.slice?.(0, 40) || (o?.type === 'door' ? 'porte' : o?.type === 'window' ? 'fenêtre' : '');
 
 // Liste à plat des objets suivis : clé → { col, obj }
