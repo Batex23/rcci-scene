@@ -1,7 +1,7 @@
 // Stockage local (IndexedDB) : projets, rapports, images.
 // Tout reste dans le navigateur de l'enquêteur : aucune donnée n'est envoyée sur Internet.
 const DB_NAME = 'rcci-scene';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 let dbPromise = null;
 
 function open() {
@@ -13,6 +13,7 @@ function open() {
       if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('reports')) db.createObjectStore('reports', { keyPath: 'projectId' });
       if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('versions')) db.createObjectStore('versions', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

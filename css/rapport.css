@@ -137,3 +137,9 @@ figure.fig.focus img { outline: 3px solid var(--rouge); outline-offset: 2px; }
 
 .mini-thumbs { display: flex; gap: 4px; margin-top: 5px; }
 .mini-thumbs img { width: 52px; height: 38px; object-fit: cover; border-radius: 3px; border: 1px solid var(--line); }
+
+.cv-edit { outline: none; border-radius: 3px; }
+.cv-edit:hover { background: #F6F7FB; box-shadow: 0 0 0 2px #F6F7FB; }
+.cv-edit:focus { background: #FFFDF0; box-shadow: 0 0 0 2px #F3D98B; }
+.cv-edit.manual { border-bottom: 1px dotted var(--jaune); }
+@media print { .cv-edit.manual { border: 0; } }

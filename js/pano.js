@@ -204,8 +204,11 @@ export class Pano {
   dirFromEvent(e) { return this.dirAt(e.clientX, e.clientY); }
 
   hover(e) {
-    if (this.mode !== 'releve' || !this.pp) return;
-    const { lat } = this.dirFromEvent(e);
+    if (!this.pp) return;
+    if (this.mode === 'objet') { this.hoverDir = this.dirFromEvent(e); this.buildOverlay(); return; }
+    if (this.mode !== 'releve') return;
+    const { lon, lat } = this.dirFromEvent(e);
+    this.hoverDir = { lon, lat }; this.buildOverlay();
     const info = document.getElementById('panoInfo');
     const h = this.pp.camHeight;
     if (!this.releve?.ceilMode && lat < -0.02) info.textContent = `Distance au sol estimée : ${(h / Math.tan(-lat)).toFixed(2)} m — cliquez les angles sol/mur dans l'ordre`;
@@ -216,6 +219,7 @@ export class Pano {
     if (!this.pp) return;
     const { lon, lat } = this.dirFromEvent(e);
     if (this.mode === 'pin') { this.app.addPin(this.pp, lon, lat); return; }
+    if (this.mode === 'objet') { this.objetClick(lon, lat); return; }
     if (this.mode === 'releve') {
       if (!this.releve) this.releve = { pts: [], ceil: null, ceilMode: false, ortho: true };
       if (this.releve.ceilMode) {
@@ -251,6 +255,42 @@ export class Pano {
   calibResiduals() {
     const pp = this.pp; if (!pp) return [];
     return (pp.calib || []).map(c => ({ ...c, err: angErr(worldToLonLat(pp, c.W), c) * 180 / Math.PI }));
+  }
+
+  // ---------------------------------------------------------------- Objet 3D dessiné dans la photo
+  floorLocal(lon, lat) { if (lat >= -0.01) return null; const r = this.pp.camHeight / Math.tan(-lat); return { x: Math.cos(lon) * r, y: Math.sin(lon) * r }; }
+  localToPlan(q) { const pp = this.pp, c = Math.cos(pp.yaw), s = Math.sin(pp.yaw); return { x: pp.x + q.x * c - q.y * s, y: pp.y + q.x * s + q.y * c }; }
+  // état courant de l'objet : A, B (arête au sol), C (largeur), hauteur
+  objetShape(hover = this.hoverDir) {
+    const o = this.objet; if (!o) return null;
+    const pts = [...o.pts];
+    let H = o.h;
+    if (hover) {
+      if (pts.length < 3) { const f = this.floorLocal(hover.lon, hover.lat); if (f) pts.push(f); }
+      else if (H == null) { const C = pts[2]; const rC = Math.hypot(C.x, C.y); H = Math.max(0.02, this.pp.camHeight + rC * Math.tan(hover.lat)); }
+    }
+    if (pts.length < 2) return { pts, H: null };
+    const [A, B] = pts, L = Math.hypot(B.x - A.x, B.y - A.y) || 1e-6;
+    const ux = { x: (B.x - A.x) / L, y: (B.y - A.y) / L }, n = { x: -ux.y, y: ux.x };
+    let d = 0; if (pts[2]) d = (pts[2].x - B.x) * n.x + (pts[2].y - B.y) * n.y;
+    const corners = [A, B, { x: B.x + n.x * d, y: B.y + n.y * d }, { x: A.x + n.x * d, y: A.y + n.y * d }];
+    return { pts, A, B, L, d, ux, n, corners, H };
+  }
+  objetClick(lon, lat) {
+    this.objet ||= { pts: [], h: null };
+    const o = this.objet;
+    if (o.pts.length < 3) {
+      const f = this.floorLocal(lon, lat);
+      if (!f) { this.app.hint('Cliquez au sol (sous l\'horizon), au pied de l\'objet.'); return; }
+      o.pts.push(f);
+      const steps = ['', 'Cliquez le 2e angle au sol (le long d\'un côté de l\'objet).', 'Cliquez un point du côté opposé pour donner la profondeur.', 'Montez la souris jusqu\'au sommet de l\'objet, à l\'aplomb du dernier angle, puis cliquez.'];
+      this.app.hint(steps[o.pts.length]);
+    } else {
+      const sh = this.objetShape({ lon, lat });
+      this.app.createVolumeFromPano(sh.corners.map(q => this.localToPlan(q)), sh.H);
+      this.objet = null;
+    }
+    this.buildOverlay(); this.app.refreshPanel();
   }
 
   // ---------------------------------------------------------------- Relevé
@@ -299,6 +339,16 @@ export class Pano {
         const r = v.rot * Math.PI / 180, cs = Math.cos(r), sn = Math.sin(r);
         const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => ({ x: v.x + (i * v.w / 2) * cs - (j * v.d / 2) * sn, y: v.y + (i * v.w / 2) * sn + (j * v.d / 2) * cs }));
         for (const yy of [v.elev, v.elev + v.h]) line([...corners, corners[0]].map(q => toL(q, yy)), '#FFD400', .85);
+        for (const q of corners) line([toL(q, v.elev), toL(q, v.elev + v.h)], '#FFD400', .85);
+      }
+    }
+    // objet en cours de dessin
+    if (this.mode === 'objet' && this.objet) {
+      const sh = this.objetShape();
+      if (sh?.corners) {
+        const H = sh.H, fl = (q, z) => new THREE.Vector3(q.x, z - h, q.y);
+        line([...sh.corners, sh.corners[0]].map(q => fl(q, 0)), '#FF2D3D', 1);
+        if (H != null) { line([...sh.corners, sh.corners[0]].map(q => fl(q, H)), '#FF2D3D', 1); sh.corners.forEach(q => line([fl(q, 0), fl(q, H)], '#FF2D3D', 1)); }
       }
     }
     if (this.releve?.pts.length) {
@@ -306,6 +356,10 @@ export class Pano {
       const raw = this.relevePoly(false);
       const fl = poly.map(q => new THREE.Vector3(q.x, -h, q.y));
       line(poly.length >= 3 ? [...fl, fl[0]] : fl, '#FF2D3D', 1);
+      // segment en cours (suit la souris) avec sa longueur
+      const hv = this.hoverDir && !this.releve.ceilMode ? this.floorLocal(this.hoverDir.lon, this.hoverDir.lat) : null;
+      const last = this.relevePoly(false).at(-1);
+      if (hv && last) line([new THREE.Vector3(last.x, -h, last.y), new THREE.Vector3(hv.x, -h, hv.y)], '#FFFFFF', .9);
       if (this.releve.ortho && poly.length >= 3) line([...raw, raw[0]].map(q => new THREE.Vector3(q.x, -h, q.y)), '#ffffff', .35);
       const H = this.releve.ceil;
       if (H) {
@@ -346,6 +400,24 @@ export class Pano {
       want.set('hs_' + o.id, { kind: 'hs', o, lon: Math.atan2(dy, dx) - pp.yaw, lat: -Math.atan(pp.camHeight / D), D });
     }
     (this.releve?.pts || []).forEach((q, i) => want.set('rc_' + i, { kind: 'rc', lon: q.lon, lat: q.lat }));
+    // cotes en direct (relevé et objet)
+    const dimAt = (key, a, b, z, txt) => { const mx = (a.x + b.x) / 2, mz = (a.y + b.y) / 2; want.set(key, { kind: 'dim', txt: txt ?? fmtLen(Math.hypot(b.x - a.x, b.y - a.y)), lon: Math.atan2(mz, mx), lat: Math.atan2(z - pp.camHeight, Math.hypot(mx, mz)) }); };
+    if (this.releve?.pts.length) {
+      const poly = this.relevePoly(), n = poly.length;
+      for (let i = 0; i < n - (n >= 3 ? 0 : 1); i++) dimAt('dm_' + i, poly[i], poly[(i + 1) % n], 0);
+      const hv = this.hoverDir && !this.releve.ceilMode ? this.floorLocal(this.hoverDir.lon, this.hoverDir.lat) : null;
+      const last = this.relevePoly(false).at(-1);
+      if (hv && last) dimAt('dm_cur', last, hv, 0);
+      if (this.releve.ceil && n >= 1) { const q = poly[0]; want.set('dm_h', { kind: 'dim', txt: 'H ' + fmtLen(this.releve.ceil), lon: Math.atan2(q.y, q.x), lat: Math.atan2(this.releve.ceil / 2 - pp.camHeight, Math.hypot(q.x, q.y)) }); }
+    }
+    if (this.mode === 'objet' && this.objet) {
+      const sh = this.objetShape();
+      if (sh?.corners) {
+        dimAt('ob_w', sh.corners[0], sh.corners[1], 0);
+        if (Math.abs(sh.d) > 0.01) dimAt('ob_d', sh.corners[1], sh.corners[2], 0);
+        if (sh.H != null) { const q = sh.corners[2]; want.set('ob_h', { kind: 'dim', txt: 'H ' + fmtLen(sh.H), lon: Math.atan2(q.y, q.x), lat: Math.atan2(sh.H / 2 - pp.camHeight, Math.hypot(q.x, q.y)) }); }
+      }
+    }
     if (this.mode === 'calage') {
       const linked = new Map((pp.calib || []).map(c => [c.key, c]));
       for (const cand of calibCandidates(this.p)) {
@@ -364,6 +436,7 @@ export class Pano {
         el.querySelector('.lbl').textContent = (it.pin.title || '') + ((it.pin.attachments?.length) ? `  📷${it.pin.attachments.length}` : '');
         el.classList.toggle('sel', this.app.selPinId === it.pin.id);
       } else if (it.kind === 'hs') el.textContent = `${it.o.name} · ${it.D.toFixed(1)} m`;
+      else if (it.kind === 'dim') el.textContent = it.txt;
       else if (it.kind === 'cand') el.classList.toggle('linked', it.linked);
       const pos = this.project(it.lon, it.lat, it.kind === 'cand' ? 1.05 : 1.2);
       if (!pos) { el.style.display = 'none'; continue; }
@@ -376,12 +449,14 @@ export class Pano {
       el = document.createElement('div'); el.className = 'pin' + (it.kind === 'pin3d' ? ' p3' : '');
       el.innerHTML = `<div class="dot"><b></b></div><div class="lbl"></div>`;
       el.title = it.kind === 'pin3d' ? 'Indice posé sur la maquette 3D' : '';
-      el.addEventListener('click', ev => { ev.stopPropagation(); this.app.editPin(it.kind === 'pin' ? this.pp : null, it.pin); });
+      el.addEventListener('click', ev => { ev.stopPropagation(); this.app.openPin(it.kind === 'pin' ? this.pp : null, it.pin, { inPano: true }); });
     } else if (it.kind === 'hs') {
       el = document.createElement('button'); el.className = 'hotspot';
       el.addEventListener('click', ev => { ev.stopPropagation(); this.app.openPano(it.o.id); });
     } else if (it.kind === 'lm') {
       el = document.createElement('div'); el.className = 'lm-mk'; el.textContent = it.l.name;
+    } else if (it.kind === 'dim') {
+      el = document.createElement('div'); el.className = 'pano-dim';
     } else if (it.kind === 'cand') {
       el = document.createElement('div'); el.className = 'calib-dot ' + it.cand.kind;
       el.title = it.cand.name ? 'Repère : ' + it.cand.name : (it.cand.kind === 'sol' ? 'Angle au pied du mur' : 'Angle en tête de mur');
@@ -435,6 +510,8 @@ export class Pano {
 }
 
 // Redresse un polygone : angles droits par rapport au premier mur
+const fmtLen = (v) => (Math.round(v * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 }) + ' m';
+
 function orthogonalize(pts) {
   const n = pts.length;
   const a0 = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);

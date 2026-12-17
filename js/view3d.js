@@ -20,6 +20,10 @@ export class View3D {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true; this.controls.dampingFactor = 0.12;
     this.controls.screenSpacePanning = true;
+    // comme SketchUp : molette enfoncée = orbite, Maj + molette enfoncée = panoramique, molette = zoom vers le curseur
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: THREE.MOUSE.PAN };
+    this.controls.zoomToCursor = true;
+    this.renderer.domElement.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
 
     const hemi = new THREE.HemisphereLight('#ffffff', '#8a8f9e', 1.0);
     this.scene.add(hemi);
@@ -83,8 +87,8 @@ export class View3D {
       if (!h) { this.app.select(null); return; }
       const u = h.object.userData;
       if (u.type === 'photo' && e.detail >= 1) { this.app.select('photo', u.id); if (e.altKey || e.ctrlKey) return; this.app.openPano(u.id); return; }
-      if (u.type === 'pin') { this.app.openPano(u.ppId, u.id); return; }
-      if (u.type === 'pin3d') { const pin = this.p.pins3d.find(x => x.id === u.id); if (pin) this.app.editPin(null, pin); return; }
+      if (u.type === 'pin') { const pp = this.p.photoPoints.find(x => x.id === u.ppId); const pin = pp?.pins.find(x => x.id === u.id); if (pin) this.app.openPin(pp, pin); return; }
+      if (u.type === 'pin3d') { const pin = this.p.pins3d.find(x => x.id === u.id); if (pin) this.app.openPin(null, pin); return; }
       this.app.select(u.type, u.id);
     });
     window.addEventListener('keydown', e => {
@@ -109,6 +113,16 @@ export class View3D {
     const sel = this.app.sel;
     const selColor = '#CE0019';
 
+    // calques posés au sol (plan, orthophoto drone…)
+    for (const L of p.layers || []) {
+      if (!L.show3d || L.visible === false) continue;
+      const r = this.app.plan.rectified(L); if (!r) continue;
+      const tex = new THREE.CanvasTexture(r.canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+      const geo = new THREE.PlaneGeometry(r.w, r.h); geo.rotateX(-Math.PI / 2);
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: L.opacity ?? 0.8, depthWrite: false, side: THREE.DoubleSide }));
+      m.position.set(r.minX + (L.off?.x || 0) + r.w / 2, 0.006, r.minY + (L.off?.y || 0) + r.h / 2); m.renderOrder = 1;
+      g.add(m);
+    }
     // sols
     for (const r of p.rooms) {
       const shape = new THREE.Shape(r.points.map(q => new THREE.Vector2(q.x, q.y)));

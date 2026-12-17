@@ -1,7 +1,7 @@
 // Rapport RCCI : fenêtre séparée synchronisée avec la scène
 import { uid, blobURL, getBlob, channel } from './db.js';
 import { catById, migrate, pinList } from './model.js';
-import { backend } from './backend.js';
+import { backend, auth } from './backend.js';
 import { h, toast, modal, prompt, confirmBox, download, debounce } from './ui.js';
 
 const $ = (s) => document.querySelector(s);
@@ -95,14 +95,30 @@ function coverEl() {
     ed('kind', 'kind'), h('h1', {}, ed('title', '')),
     h('div', { class: 'addr', id: 'coverAddr' }), img, h('dl', { id: 'coverMeta' }));
 }
+// Page de garde : valeurs tirées de la fiche affaire et du profil de l'enquêteur connecté,
+// toutes modifiables directement (la saisie manuelle prend le pas ; vider un champ rétablit la valeur automatique)
 function renderCoverMeta() {
-  const m = P.meta || {};
-  const ad = $('#coverAddr'); if (ad) ad.textContent = [P.name, [m.adresse, m.commune].filter(Boolean).join(' – ')].filter(Boolean).join('\n');
-  if (ad) ad.style.whiteSpace = 'pre-line';
-  const dl = $('#coverMeta'); if (!dl) return; dl.innerHTML = '';
+  const m = P.meta || {}, me = auth.user();
+  R.cover.fields ||= {};
+  const F = R.cover.fields;
   const fd = (d) => d ? new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '—';
-  [['Référence', m.affaire || '—'], ['Date du sinistre', fd(m.dateSinistre)], ['Date des constatations', fd(m.dateConstat)], ['Enquêteur', [m.grade, m.enqueteur].filter(Boolean).join(' ') || '—'], ['Service', m.service || '—'], ['Date du rapport', fd(new Date())]]
-    .forEach(([k, v]) => dl.append(h('dt', {}, k), h('dd', {}, v)));
+  const esc = (t) => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const auto = {
+    addr: [P.name, [m.adresse, m.commune].filter(Boolean).join(' – ')].filter(Boolean).map(esc).join('<br>'),
+    ref: esc(m.affaire) || '—', dateSinistre: fd(m.dateSinistre), dateConstat: fd(m.dateConstat),
+    enqueteur: esc([me.grade || m.grade, me.name || m.enqueteur].filter(Boolean).join(' ')) || '—',
+    service: esc(m.service || me.service) || '—', dateRapport: fd(new Date()),
+  };
+  const edit = (k, tag, cls) => {
+    const el = h(tag, { contenteditable: 'true', class: 'cv-edit' + (F[k] ? ' manual' : '') + (cls ? ' ' + cls : ''), title: 'Cliquer pour modifier — vider le champ pour revenir à la valeur automatique', html: F[k] || auto[k] });
+    el.addEventListener('input', () => { const v = el.innerHTML.trim(); F[k] = v && v !== auto[k] ? v : ''; el.classList.toggle('manual', !!F[k]); save(); });
+    el.addEventListener('blur', () => { if (!el.textContent.trim()) { F[k] = ''; el.innerHTML = auto[k]; el.classList.remove('manual'); save(); } });
+    return el;
+  };
+  const ad = $('#coverAddr'); if (ad) ad.replaceChildren(edit('addr', 'div'));
+  const dl = $('#coverMeta'); if (!dl) return; dl.innerHTML = '';
+  [['Référence', 'ref'], ['Date du sinistre', 'dateSinistre'], ['Date des constatations', 'dateConstat'], ['Enquêteur', 'enqueteur'], ['Service', 'service'], ['Date du rapport', 'dateRapport']]
+    .forEach(([k, key]) => dl.append(h('dt', {}, k), edit(key, 'dd')));
 }
 async function chooseCover() {
   const figs = P.figures; if (!figs.length) return toast('Aucune figure disponible : extrayez d\'abord une vue depuis la scène.');

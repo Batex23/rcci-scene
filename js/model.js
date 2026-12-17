@@ -39,7 +39,7 @@ export function newProject(name = 'Nouvelle affaire') {
     meta: { affaire: '', adresse: '', commune: '', dateSinistre: '', dateConstat: now.slice(0, 10), enqueteur: me.name || '', grade: me.grade || '', service: 'SDIS 33 – Recherche des causes et circonstances d\'incendie' },
     settings: { wallHeight: 2.5, wallThickness: 0.2, grid: 0.1, camHeight: 1.6, createWallsWithRoom: true },
     walls: [], openings: [], rooms: [], volumes: [], labels: [], photoPoints: [], figures: [], views: [],
-    pins3d: [], landmarks: [],
+    pins3d: [], landmarks: [], layers: [], journal: [], tomb: {},
     background: null,
     north: 0,
   });
@@ -48,7 +48,14 @@ export function newProject(name = 'Nouvelle affaire') {
 // Mise à niveau des affaires créées avec une version antérieure
 export function migrate(p) {
   if (!p) return p;
-  p.pins3d ||= []; p.landmarks ||= []; p.views ||= []; p.figures ||= [];
+  p.pins3d ||= []; p.landmarks ||= []; p.views ||= []; p.figures ||= []; p.layers ||= []; p.journal ||= []; p.tomb ||= {};
+  // ancien calque unique → liste de calques
+  if (p.background?.blobId) {
+    const bg = p.background, r = (bg.rot || 0) * Math.PI / 180, s = bg.scale || 0.01;
+    p.layers.unshift({ id: uid('ly'), name: 'Calque photo', kind: 'plan', blobId: bg.blobId, opacity: bg.opacity ?? 0.5, visible: bg.visible !== false, locked: false, show3d: false,
+      H: [s * Math.cos(r), -s * Math.sin(r), bg.x || 0, s * Math.sin(r), s * Math.cos(r), bg.y || 0, 0, 0, 1], off: { x: 0, y: 0 }, anchors: [] });
+  }
+  p.background = null;
   p.sharing ||= { visibility: 'private', members: [] };
   p.sync ||= { rev: 0, remoteId: null, dirty: true };
   p.owner ||= { id: auth.user().id, name: auth.user().name || '' };
@@ -88,6 +95,7 @@ export async function deleteProject(id) {
 export function collectBlobIds(p) {
   const ids = new Set();
   if (p.background?.blobId) ids.add(p.background.blobId);
+  for (const l of p.layers || []) if (l.blobId) ids.add(l.blobId);
   for (const pp of p.photoPoints) {
     if (pp.photoBlobId) ids.add(pp.photoBlobId);
     if (pp.compare?.blobId) ids.add(pp.compare.blobId);
@@ -120,6 +128,22 @@ export async function exportProject(p) {
     if (b) zip.file('images/' + id + '.' + (b.type.split('/')[1] || 'bin').replace('jpeg', 'jpg'), b);
   }
   return zip.generateAsync({ type: 'blob', compression: 'STORE' });
+}
+
+// Lecture d'un fichier .rcci : enregistre les images, renvoie le projet et le rapport sans les sauvegarder
+export async function readRcci(file) {
+  const zip = await JSZip.loadAsync(file);
+  const p = JSON.parse(await zip.file('projet.json').async('string'));
+  const rf = zip.file('rapport.json');
+  const report = rf ? JSON.parse(await rf.async('string')) : null;
+  const files = [];
+  zip.folder('images').forEach((path, f) => files.push([path, f]));
+  for (const [path, f] of files) {
+    const id = path.replace(/\.[^.]+$/, ''), ext = path.split('.').pop();
+    const type = ext === 'png' ? 'image/png' : ext === 'jpg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'application/octet-stream';
+    await putBlob(new Blob([await f.async('arraybuffer')], { type }), id);
+  }
+  return { p: migrate(p), report };
 }
 
 export async function importProject(file) {

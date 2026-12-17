@@ -1,6 +1,9 @@
 import { uid, putBlob, blobURL, downscaleImage, dataURLtoBlob, channel } from './db.js';
 import { newProject, listProjects, saveProject, loadProject, deleteProject, exportProject, importProject, migrate, nextPinNum, allPins, DAMAGE, PIN_CATS, catById, dist, fmtM, fmtM2, polygonArea } from './model.js';
 import { auth, CONFIG } from './backend.js';
+import { track, saveVersion, listVersions, mergeProjects, colLabel } from './history.js';
+import { readRcci } from './model.js';
+import { anchorErrors, apply as hApply } from './geom.js';
 import { h, toast, modal, prompt, confirmBox, pickFile, download, debounce } from './ui.js';
 import { Plan2D } from './plan2d.js';
 import { View3D, pinColor } from './view3d.js';
@@ -36,6 +39,9 @@ const ICON = {
   landmark: '<path d="M12 3l6 9-6 9-6-9z"/><path d="M12 9v6"/>',
   calage: '<circle cx="12" cy="12" r="8"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle cx="12" cy="12" r="1.5"/>',
   pin3d: '<path d="M12 14V4"/><circle cx="12" cy="4" r="2"/><path d="M4 16l8 4 8-4-8-4z"/>',
+  rect: '<rect x="4" y="6" width="16" height="12"/><path d="M4 6l3-2M20 6l-3-2" opacity=".0"/>',
+  layer: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  objet: '<path d="M4 18l8 3 8-3V9l-8-3-8 3z"/><path d="M4 9l8 3 8-3M12 12v9"/><circle cx="19" cy="4" r="2"/>',
 };
 
 class App {
@@ -91,7 +97,9 @@ class App {
     $('#home').classList.add('hidden');
     $('#projName').value = p.name;
     document.title = p.name + ' – RCCI Scène';
-    await this.plan.loadBg();
+    this.activeLayerId = p.layers.at(-1)?.id || null;
+    this._savedState = JSON.stringify(p); this.lastVersionAt = Date.now();
+    await this.plan.loadLayers();
     this.setView('plan');
     setTimeout(() => this.plan.fit(), 30);
     this.v3.dirty = true;
@@ -99,7 +107,11 @@ class App {
   async _save() {
     if (!this.p) return;
     $('#saveState').textContent = 'Enregistrement…';
+    try { track(this._savedState ? JSON.parse(this._savedState) : null, this.p); } catch (e) { console.warn(e); }
+    this.p.sync = { ...(this.p.sync || {}), lastBy: auth.user().name || '' };
+    this._savedState = JSON.stringify(this.p);
     await saveProject(this.p);
+    if (Date.now() - this.lastVersionAt > 20 * 60e3) { this.lastVersionAt = Date.now(); saveVersion(this.p, 'Sauvegarde automatique'); }
     $('#saveState').textContent = 'Enregistré ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
     channel.postMessage({ type: 'project', id: this.p.id });
   }
@@ -125,6 +137,7 @@ class App {
     $('#btnExport').onclick = async () => { toast('Préparation de l\'export…'); download(await exportProject(this.p), safeName(this.p.name) + '.rcci'); };
     $('#btnReport').onclick = () => this.openReport();
     $('#btnMeta').onclick = () => this.editMeta();
+    $('#btnHist').onclick = () => this.showHistory();
     $('#btnExtract').onclick = () => this.extract();
     document.querySelectorAll('.tab').forEach(t => t.onclick = () => this.setView(t.dataset.view));
     window.addEventListener('keydown', e => {
@@ -152,6 +165,89 @@ class App {
     });
   }
 
+  // ------------------------------------------------------------------ Historique et travail à plusieurs
+  async showHistory(tab = 'journal') {
+    await this._save();
+    const p = this.p;
+    const body = h('div', { class: 'hist' });
+    const tabs = h('div', { class: 'tabs2' });
+    const pane = h('div', { class: 'hist-pane' });
+    const verbs = { add: 'a ajouté', mod: 'a modifié', del: 'a supprimé', merge: 'a fusionné', restore: 'a restauré' };
+    const render = async (t) => {
+      tab = t;
+      tabs.innerHTML = '';
+      [['journal', 'Journal'], ['versions', 'Versions'], ['collab', 'Travail à plusieurs']].forEach(([k, l]) => tabs.append(h('button', { class: k === tab ? 'on' : '', onclick: () => render(k) }, l)));
+      pane.innerHTML = '';
+      if (t === 'journal') {
+        const authors = [...new Set((p.journal || []).map(e => e.by))];
+        const filt = h('select', {}, h('option', { value: '' }, 'Tous les enquêteurs'), authors.map(a => h('option', { value: a }, a)));
+        const list = h('div', { class: 'journal' });
+        const fill = () => {
+          list.innerHTML = '';
+          let day = '';
+          const items = [...(p.journal || [])].reverse().filter(e => !filt.value || e.by === filt.value).slice(0, 400);
+          if (!items.length) list.append(h('p', { class: 'hint' }, 'Aucune modification enregistrée pour l\'instant.'));
+          for (const e of items) {
+            const d = new Date(e.at), dl = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+            if (dl !== day) { day = dl; list.append(h('div', { class: 'j-day' }, dl)); }
+            list.append(h('div', { class: 'j-row ' + e.action }, h('span', { class: 'j-t' }, d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })), h('span', { class: 'j-by' }, e.by),
+              h('span', {}, `${verbs[e.action] || e.action} ${e.action === 'merge' ? '' : colLabel(e.col).toLowerCase()} `, e.label ? h('b', {}, e.label) : null)));
+          }
+        };
+        filt.onchange = fill; fill();
+        pane.append(h('div', { class: 'row2', style: { marginBottom: '8px' } }, h('label', { class: 'field' }, h('span', {}, 'Filtrer'), filt), h('p', { class: 'hint', style: { alignSelf: 'end' } }, `${(p.journal || []).length} entrée(s). Le journal voyage avec le fichier .rcci.`)), list);
+      } else if (t === 'versions') {
+        const vs = await listVersions(p.id);
+        const list = h('div', { class: 'list' });
+        if (!vs.length) list.append(h('p', { class: 'hint' }, 'Aucune version enregistrée. Une version est créée automatiquement toutes les 20 minutes de travail, avant chaque fusion et avant chaque restauration.'));
+        for (const v of vs) list.append(h('div', { class: 'li' },
+          h('span', { class: 't' }, h('b', {}, new Date(v.at).toLocaleString('fr-FR')), ' · ', v.reason, h('br'), h('span', { class: 's' }, `${v.by} · ${v.data.walls.length} murs, ${v.data.volumes.length} volumes, ${(v.data.photoPoints || []).reduce((n, x) => n + (x.pins?.length || 0), 0) + (v.data.pins3d?.length || 0)} indices`)),
+          h('button', { class: 'btn small', onclick: async () => {
+            if (!(await confirmBox('Restaurer la version', `Revenir à l'état du ${new Date(v.at).toLocaleString('fr-FR')} ? L'état actuel est conservé comme version.`, 'Restaurer'))) return;
+            await saveVersion(p, 'Avant restauration');
+            const data = JSON.parse(JSON.stringify(v.data));
+            data.journal = [...(p.journal || []), { at: new Date().toISOString(), by: auth.user().name || 'Enquêteur', action: 'restore', col: 'projet', id: v.id, label: 'version du ' + new Date(v.at).toLocaleString('fr-FR') }];
+            this.commit(); this.p = migrate(data); this._savedState = JSON.stringify(this.p);
+            document.querySelector('.modal-back')?.remove();
+            await this.plan.loadLayers(); this.changed(); toast('Version restaurée');
+          } }, 'Restaurer')));
+        pane.append(h('div', { class: 'btns', style: { marginBottom: '10px' } }, h('button', { class: 'btn small primary', onclick: async () => {
+          const r = await prompt('Nouvelle version', [{ key: 'n', label: 'Nom de la version', value: 'Fin des constatations' }]); if (!r) return;
+          await saveVersion(p, r.n || 'Version'); toast('Version enregistrée'); render('versions');
+        } }, '+ Enregistrer une version maintenant')), list);
+      } else {
+        const authors = new Map();
+        for (const e of p.journal || []) { const a = authors.get(e.by) || { n: 0, last: e.at }; a.n++; a.last = e.at; authors.set(e.by, a); }
+        pane.append(
+          h('p', {}, 'Plusieurs enquêteurs peuvent travailler sur la même affaire : chacun l\'enrichit sur son poste, l\'exporte en .rcci, et un collègue fusionne ce fichier dans sa propre copie. Chaque objet garde l\'auteur et l\'heure de sa dernière modification : en cas de conflit, la modification la plus récente l\'emporte, et une version est enregistrée avant chaque fusion.'),
+          h('div', { class: 'btns', style: { margin: '10px 0 14px' } },
+            h('button', { class: 'btn primary', onclick: () => { document.querySelector('.modal-back')?.remove(); this.mergeFile(); } }, '⇄ Fusionner le travail d\'un collègue (.rcci)'),
+            h('button', { class: 'btn', onclick: async () => { download(await exportProject(p), safeName(p.name) + '_' + safeName(auth.user().name || 'enqueteur') + '.rcci'); } }, '⤓ Exporter ma version pour un collègue')),
+          h('h4', { style: { margin: '6px 0' } }, 'Enquêteurs ayant travaillé sur l\'affaire'),
+          h('div', { class: 'list' }, [...authors].map(([n, a]) => h('div', { class: 'li' }, h('span', { class: 'prof-av sm' }, (n || '?').slice(0, 1).toUpperCase()), h('span', { class: 't' }, n), h('span', { class: 's' }, `${a.n} modif. · dernière le ${new Date(a.last).toLocaleDateString('fr-FR')}`)))),
+          h('p', { class: 'hint', style: { marginTop: '12px' } }, 'Le travail simultané en temps réel (chacun voit les modifications des autres en direct) arrivera avec la plateforme commune du SDIS : l\'affaire est déjà structurée pour ça.'));
+      }
+    };
+    body.append(tabs, pane);
+    await render(tab);
+    modal({ title: 'Historique de l\'affaire', body, large: true });
+  }
+  async mergeFile() {
+    const f = await pickFile('.rcci,.zip'); if (!f) return;
+    let remote;
+    try { remote = (await readRcci(f)).p; } catch (e) { console.error(e); toast('Fichier illisible'); return; }
+    if (remote.id !== this.p.id && !(await confirmBox('Affaire différente', `Ce fichier concerne « ${remote.name} », pas « ${this.p.name} ». Fusionner quand même ses éléments dans l'affaire ouverte ?`, 'Fusionner'))) return;
+    await this._save();
+    await saveVersion(this.p, 'Avant fusion de « ' + (remote.sync?.lastBy || remote.owner?.name || f.name) + ' »');
+    this.commit();
+    const { project, added, updated } = mergeProjects(this.p, remote);
+    project.id = this.p.id; project.name = this.p.name;
+    this.p = migrate(project); this._savedState = JSON.stringify(this.p);
+    await this.plan.loadLayers();
+    this.changed();
+    toast(`Fusion terminée : ${added} élément(s) ajouté(s), ${updated} mis à jour.`, 4500);
+  }
+
   openReport() {
     this._save();
     const w = window.open('rapport.html?p=' + this.p.id, 'rapport_' + this.p.id, 'width=1180,height=900');
@@ -165,7 +261,7 @@ class App {
       { key: 'adresse', label: 'Adresse', value: m.adresse }, { key: 'commune', label: 'Commune', value: m.commune },
       { key: 'dateSinistre', label: 'Date du sinistre', type: 'date', value: m.dateSinistre },
       { key: 'dateConstat', label: 'Date des constatations', type: 'date', value: m.dateConstat },
-      { key: 'enqueteur', label: 'Enquêteur RCCI', value: m.enqueteur }, { key: 'grade', label: 'Grade / fonction', value: m.grade },
+      { key: 'enqueteur', label: 'Enquêteur RCCI', value: m.enqueteur || auth.user().name || '' }, { key: 'grade', label: 'Grade / fonction', value: m.grade || auth.user().grade || '' },
       { key: 'service', label: 'Service', value: m.service },
       { key: 'north', label: 'Orientation du nord (° depuis le haut du plan)', type: 'number', value: this.p.north || 0 }]);
     if (!r) return;
@@ -193,12 +289,13 @@ class App {
     const sep = (t) => [h('div', { class: 'tool-sep' }), t ? h('div', { class: 'tool-lbl' }, t) : null].filter(Boolean);
     if (this.view === 'plan') {
       const T = this.plan.tool, set = (t) => () => { this.plan.setTool(t); this.renderToolbar(); };
-      tb.append(btn('select', 'Sélection', set('select'), T === 'select'), ...sep('Construire'),
-        btn('wall', 'Murs', set('wall'), T === 'wall'), btn('room', 'Pièce', set('room'), T === 'room'),
+      tb.append(btn('select', 'Navigation', set('select'), T === 'select'), ...sep('Construire'),
+        btn('wall', 'Murs', set('wall'), T === 'wall'), btn('rect', 'Pièce rectangle', set('rect'), T === 'rect'), btn('room', 'Pièce libre', set('room'), T === 'room'),
         btn('door', 'Porte', set('door'), T === 'door'), btn('window', 'Fenêtre', set('window'), T === 'window'),
         btn('volume', 'Volume libre', set('volume'), T === 'volume'), ...sep('Enquête'),
-        btn('photo', 'Point 360°', set('photo'), T === 'photo'), btn('label', 'Étiquette', set('label'), T === 'label'),
-        btn('dim', 'Cote', set('dim'), T === 'dim'), btn('landmark', 'Repère de calage', set('landmark'), T === 'landmark'), btn('calib', 'Calque photo', () => { if (!this.p.background) this.importBackground(); else set('calib')(); }, T === 'calib'),
+        btn('photo', 'Point 360°', set('photo'), T === 'photo'), btn('landmark', 'Repère de calage', set('landmark'), T === 'landmark'),
+        btn('label', 'Étiquette', set('label'), T === 'label'), btn('dim', 'Cote', set('dim'), T === 'dim'),
+        btn('layer', 'Calques', () => { if (!this.p.layers.length) this.addLayer(); else { this.activeLayerId ||= this.p.layers.at(-1).id; this.plan.setLayerMode('move'); this.renderToolbar(); this.refreshPanel(); } }, T === 'layer'),
         ...sep(), btn('fit', 'Recadrer', () => this.plan.fit()), btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()));
     } else if (this.view === '3d') {
       const M = this.v3.mode === 'pin' ? 'pin' : this.v3.tc.mode;
@@ -215,7 +312,8 @@ class App {
       const M = this.pano.mode;
       tb.append(btn('nav', 'Naviguer', () => this.setPanoMode('nav'), M === 'nav'), btn('pin', 'Épingler', () => this.setPanoMode('pin'), M === 'pin'),
         btn('releve', 'Relever la pièce', () => this.setPanoMode('releve'), M === 'releve'),
-        btn('calage', 'Caler sur la maquette', () => this.setPanoMode('calage'), M === 'calage'), ...sep(),
+        btn('calage', 'Caler sur la maquette', () => this.setPanoMode('calage'), M === 'calage'),
+        btn('objet', 'Objet 3D', () => this.setPanoMode('objet'), M === 'objet'), ...sep(),
         btn('sketch', 'Croquis sur la vue', () => this.sketchOnView()), btn('fit', 'Horizon', () => { this.pano.lat = 0; this.pano.camera.fov = 75; this.pano.camera.updateProjectionMatrix(); }),
         ...sep(), btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()));
     }
@@ -262,18 +360,27 @@ class App {
     this.p.volumes.push(v); this.select('volume', v.id); this.changed();
   }
 
-  async importBackground() {
-    const f = await pickFile('image/*'); if (!f) return;
+  onPlanTool() { if (this.view === 'plan' && this.p) this.renderToolbar(); }
+
+  // ------------------------------------------------------------------ Calques
+  async addLayer() {
+    const fs = await pickFile('image/*', true); if (!fs?.length) return;
     this.commit();
-    const blob = await downscaleImage(f, 4096);
-    const id = await putBlob(blob);
-    const img = await createImageBitmap(blob);
-    // largeur par défaut : 20 m (à calibrer ensuite)
-    this.p.background = { blobId: id, x: 0, y: 0, scale: 20 / img.width, rot: 0, opacity: 0.5, visible: true };
-    await this.plan.loadBg();
-    this.plan.setTool('calib'); this.renderToolbar(); this.changed();
-    toast('Calque importé : Alt + clic sur deux points de distance connue pour le mettre à l\'échelle');
+    const c = this.plan.toW(this.plan.w / 2, this.plan.h / 2);
+    for (const f of fs) {
+      const blob = await downscaleImage(f, 4096, 0.9);
+      const id = await putBlob(blob);
+      const bmp = await createImageBitmap(blob);
+      const k = 20 / bmp.width; // 20 m de large par défaut, à caler ensuite
+      const L = { id: uid('ly'), name: (f.name || 'Calque').replace(/\.[^.]+$/, ''), kind: 'photo', blobId: id, opacity: 0.6, visible: true, locked: false, show3d: false,
+        H: [k, 0, c.x - 10, 0, k, c.y - bmp.height * k / 2, 0, 0, 1], off: { x: 0, y: 0 }, anchors: [] };
+      this.p.layers.push(L); this.activeLayerId = L.id;
+    }
+    await this.plan.loadLayers();
+    this.plan.setLayerMode('move'); this.renderToolbar(); this.changed();
+    toast('Calque ajouté : glissez-le, ou calez-le par points dans le panneau de droite.');
   }
+  activeLayer() { return this.p.layers.find(l => l.id === this.activeLayerId) || null; }
 
   // ------------------------------------------------------------------ 3D : calage photo
   async matchPhoto(existing) {
@@ -328,14 +435,28 @@ class App {
     if (m !== 'releve') this.pano.releve = null;
     else { this.pano.releve = { pts: [], ceil: null, ceilMode: false, ortho: true }; this.pano.camera.fov = 90; this.pano.camera.updateProjectionMatrix(); this.pano.lat = -0.35; }
     if (m === 'calage') { this.pano.camera.fov = 90; this.pano.camera.updateProjectionMatrix(); }
+    this.pano.objet = null; this.pano.hoverDir = null; $('#panoInfo').textContent = '';
+    if (m === 'objet') { this.pano.showModel = true; if (!this.currentPP()?.calib?.length) toast('Conseil : calez d\'abord la photo sur la maquette pour que l\'objet tombe au bon endroit.', 4500); }
     this.pano.buildOverlay();
     const hints = {
       nav: 'Glisser pour regarder autour, molette pour zoomer.',
       pin: 'Cliquez dans la photo pour poser un indice (constatation, prélèvement…).',
       releve: 'Relevé : cliquez dans l\'ordre chaque angle au pied des murs (sol/mur), en faisant le tour de la pièce. Ctrl+Z = annuler le dernier point.',
+      objet: 'Objet 3D : cliquez 2 angles au pied de l\'objet (un côté), puis un point du côté opposé, puis son sommet. Le volume est créé dans la maquette.',
       calage: 'Calage : glissez les points de la maquette (cyan = pied de mur, violet = tête de mur, jaune = repère) sur le même angle dans la photo. 1 point = orientation, 2 = position, 3 et plus = hauteur.',
     };
     this.hint(hints[m]); this.renderToolbar(); this.refreshPanel();
+  }
+  createVolumeFromPano(c, H) {
+    const [A, B, C] = c;
+    const w = dist(A, B), d = dist(B, C);
+    if (w < 0.03 || d < 0.03) { toast('Objet trop petit.'); return; }
+    this.commit();
+    const cx = (c[0].x + c[1].x + c[2].x + c[3].x) / 4, cy = (c[0].y + c[1].y + c[2].y + c[3].y) / 4;
+    const v = { id: uid('v'), name: 'Objet ' + (this.p.volumes.length + 1), kind: 'box', x: +cx.toFixed(3), y: +cy.toFixed(3), elev: 0, w: +w.toFixed(2), d: +d.toFixed(2), h: +(H || 0.9).toFixed(2), rot: +(Math.atan2(B.y - A.y, B.x - A.x) * 180 / Math.PI).toFixed(1), color: '#8C7B6B', opacity: 1, damage: 0, fromPano: this.ppId };
+    this.p.volumes.push(v); this.sel = { type: 'volume', id: v.id };
+    this.changed(); this.setPanoMode('nav');
+    toast(`« ${v.name} » créé (${v.w} × ${v.d} × ${v.h} m). Ajustez-le si besoin dans le plan ou la 3D.`, 4000);
   }
   newPin(extra) {
     const num = nextPinNum(this.p);
@@ -345,12 +466,57 @@ class App {
     this.commit();
     const pin = this.newPin({ lon, lat });
     pp.pins.push(pin); this.selPinId = pin.id; this.changed();
+    this.setPanoMode('nav');
     this.editPin(pp, pin, true);
+  }
+  // Clic sur un indice : ses photos s'ouvrent directement (photo d'expertise, sinon la vue 360°)
+  openPin(pp, pin, { inPano = false } = {}) {
+    this.selPinId = pin.id;
+    if (pin.attachments?.length) return this.pinViewer(pp, pin);
+    if (pp && !inPano) return this.openPano(pp.id, pin.id);
+    return this.editPin(pp, pin);
+  }
+  async pinViewer(pp, pin) {
+    const ids = pin.attachments || [], info = pin.photoInfo || {};
+    let i = 0;
+    const img = h('img', { class: 'gal-img', alt: '' }), cap = h('div', { class: 'pv-cap' }), count = h('b', {});
+    const thumbs = h('div', { class: 'pv-thumbs' });
+    const show = async () => {
+      img.src = await blobURL(ids[i]); cap.textContent = info[ids[i]]?.caption || '';
+      count.textContent = `${i + 1} / ${ids.length}`;
+      thumbs.querySelectorAll('img').forEach((t, k) => t.classList.toggle('on', k === i));
+    };
+    for (const [k, id] of ids.entries()) thumbs.append(h('img', { src: await blobURL(id), alt: '', onclick: () => { i = k; show(); } }));
+    const go = (d) => { i = (i + d + ids.length) % ids.length; show(); };
+    const key = (e) => { if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); };
+    document.addEventListener('keydown', key);
+    const cat = catById(pin.category);
+    const body = h('div', { class: 'pin-viewer' },
+      h('div', {}, h('div', { class: 'gal-stage' }, ids.length > 1 ? h('button', { class: 'gal-nav l', onclick: () => go(-1), 'aria-label': 'Précédente' }, '‹') : null, img, ids.length > 1 ? h('button', { class: 'gal-nav r', onclick: () => go(1), 'aria-label': 'Suivante' }, '›') : null),
+        h('div', { class: 'gal-bar' }, count, cap), thumbs),
+      h('aside', { class: 'pv-info' },
+        h('span', { class: 'tag', style: { background: pinColor(pin), color: '#fff' } }, cat.label.split(' (')[0]),
+        h('h4', {}, /^indice\s*\d*$/i.test(pin.title.trim()) ? `Indice ${pin.num}` : `Indice ${pin.num} – ${pin.title}`),
+        pin.text ? h('p', {}, pin.text) : h('p', { class: 'hint' }, 'Pas de commentaire.'),
+        h('p', { class: 'hint' }, this.pinWhere(pp, pin)),
+        pin.author ? h('p', { class: 'hint' }, 'Saisi par ' + pin.author + (pin.createdAt ? ' le ' + new Date(pin.createdAt).toLocaleDateString('fr-FR') : '')) : null));
+    await show();
+    const actions = [{ label: 'Modifier', value: 'edit' }];
+    if (pp && this.view !== 'pano') actions.push({ label: 'Voir dans la photo 360°', value: '360' });
+    if (!pp) actions.push({ label: 'Voir sur la maquette', value: '3d' });
+    actions.push({ label: 'Envoyer au rapport', class: 'bleu', value: 'report' }, { label: 'Fermer', class: 'primary', value: null });
+    const r = await modal({ title: `Indice ${pin.num}`, body, large: true, actions });
+    document.removeEventListener('keydown', key);
+    if (r === 'edit') this.editPin(pp, pin);
+    if (r === '360') this.openPano(pp.id, pin.id);
+    if (r === '3d') { this.setView('3d'); this.v3.focusPin(pin); this.v3.rebuild(); }
+    if (r === 'report') this.pinToReport(pp, pin);
   }
   addPin3D(pos, normal, target) {
     this.commit();
     const pin = this.newPin({ pos, normal, on: target?.type || null, onId: target?.id || null });
     this.p.pins3d.push(pin); this.selPinId = pin.id; this.changed();
+    this.v3.mode = 'edit'; this.renderToolbar();
     this.editPin(null, pin, true);
   }
   pinWhere(pp, pin) {
@@ -613,21 +779,7 @@ class App {
 
   planPanel() {
     const p = this.p, s = p.settings, out = [];
-    const bg = p.background;
-    const bgSec = h('section', {}, h('h3', {}, 'Calque photo / plan'));
-    if (!bg) bgSec.append(h('p', { class: 'hint' }, 'Importez un plan scanné, un croquis, une vue aérienne (Géoportail) ou une photo zénithale pour la décalquer.'), h('button', { class: 'btn small', onclick: () => this.importBackground() }, 'Importer une image'));
-    else {
-      const op = h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: bg.opacity });
-      op.oninput = () => { bg.opacity = +op.value; this.plan.draw(); }; op.onchange = () => this.save();
-      bgSec.append(h('label', { class: 'field' }, h('span', {}, 'Opacité'), op),
-        this.num('Rotation', bg, 'rot', { step: 0.5, unit: '°' }),
-        h('div', { class: 'btns' },
-          h('button', { class: 'btn small primary', onclick: () => { this.plan.setTool('calib'); this.renderToolbar(); } }, 'Caler / mettre à l\'échelle'),
-          h('button', { class: 'btn small', onclick: () => { bg.visible = bg.visible === false; this.changed(); } }, bg.visible === false ? 'Afficher' : 'Masquer'),
-          h('button', { class: 'btn small danger', onclick: () => { this.commit(); p.background = null; this.plan.loadBg(); this.changed(); } }, 'Retirer')),
-        h('p', { class: 'hint' }, 'Outil « Calque photo » : glisser pour déplacer ; Alt + clic sur deux points de distance connue pour l\'échelle.'));
-    }
-    out.push(bgSec);
+    out.push(this.layersPanel());
     out.push(h('section', {}, h('h3', {}, 'Paramètres'),
       h('div', { class: 'row2' }, this.num('Hauteur murs', s, 'wallHeight', { unit: 'm' }), this.num('Épaisseur murs', s, 'wallThickness', { unit: 'm' })),
       h('div', { class: 'row2' }, this.num('Pas de grille', s, 'grid', { unit: 'm' }), this.num('Hauteur appareil 360', s, 'camHeight', { unit: 'm' })),
@@ -636,6 +788,57 @@ class App {
     out.push(this.legend());
     out.push(this.photoList());
     return out;
+  }
+  layersPanel() {
+    const p = this.p, sec = h('section', {}, h('h3', {}, 'Calques ', h('span', { class: 'tag' }, p.layers.length)));
+    if (!p.layers.length) {
+      sec.append(h('p', { class: 'hint' }, 'Plan scanné, croquis, photo de plan, vue aérienne, orthophoto ou photo de drone : importez-les puis calez-les sur la maquette.'),
+        h('button', { class: 'btn small primary', onclick: () => this.addLayer() }, '+ Ajouter un calque'));
+      return sec;
+    }
+    const list = h('div', { class: 'list' });
+    [...p.layers].reverse().forEach(L => {
+      const name = h('input', { class: 'ly-name', value: L.name, title: 'Renommer' });
+      name.onchange = () => { this.commit(); L.name = name.value || 'Calque'; this.changed(); };
+      name.onclick = (e) => e.stopPropagation();
+      list.append(h('div', { class: 'li ly' + (L.id === this.activeLayerId ? ' sel' : ''), onclick: () => { this.activeLayerId = L.id; this.plan.setLayerMode(this.plan.layerMode || 'move'); this.renderToolbar(); this.refreshPanel(); } },
+        h('button', { class: 'btn ghost small ly-eye', title: L.visible === false ? 'Afficher' : 'Masquer', onclick: (e) => { e.stopPropagation(); L.visible = L.visible === false; this.changed(); } }, L.visible === false ? '◌' : '●'),
+        name,
+        h('button', { class: 'btn ghost small', title: L.locked ? 'Déverrouiller' : 'Verrouiller (empêche de le déplacer)', onclick: (e) => { e.stopPropagation(); L.locked = !L.locked; this.changed(); } }, L.locked ? '🔒' : '🔓')));
+    });
+    sec.append(list);
+    const L = this.activeLayer();
+    if (L) {
+      const op = h('input', { type: 'range', min: 0.05, max: 1, step: 0.05, value: L.opacity ?? 0.6 });
+      op.oninput = () => { L.opacity = +op.value; this.plan.draw(); }; op.onchange = () => { this.v3.dirty = true; this.save(); };
+      const idx = p.layers.indexOf(L);
+      const mode = this.plan.tool === 'layer' ? this.plan.layerMode : null;
+      const mb = (m, label, title) => h('button', { class: 'btn small' + (mode === m ? ' primary' : ''), title, onclick: () => { this.plan.setLayerMode(m); this.renderToolbar(); this.refreshPanel(); } }, label);
+      const A = L.anchors || [];
+      const errs = A.length >= 2 ? anchorErrors(L.H, A) : [];
+      const kinds = ['', 'déplacement', 'échelle + rotation', 'affine', 'perspective'];
+      const det = h('div', { class: 'ly-detail' },
+        h('label', { class: 'field' }, h('span', {}, 'Opacité'), op),
+        h('label', { style: { display: 'flex', gap: '6px', fontSize: '13px', marginBottom: '8px' } }, h('input', { type: 'checkbox', checked: !!L.show3d, onchange: (e) => { L.show3d = e.target.checked; this.changed(); } }), 'Afficher au sol dans la vue 3D'),
+        h('div', { class: 'field' }, h('span', {}, 'Caler le calque'),
+          h('div', { class: 'btns' }, mb('move', '✥ Déplacer', 'Glisser le calque'), mb('anchor', '⌖ Ancrer par points', 'Point du calque → position réelle sur le plan'), mb('rectify', '▱ Redresser', 'Cliquer les 4 angles d\'un rectangle connu'), mb('scale', '↔ Échelle', 'Deux points et leur distance réelle'))),
+        mode === 'anchor' ? h('p', { class: 'hint' }, 'Cliquez un point reconnaissable sur le calque (angle du bâtiment, regard, poteau…), puis sa position réelle sur le plan (angle de mur, repère). 2 points : échelle et rotation ; 3 : déformation ; 4 et plus : correction de perspective (photo de drone oblique).') : null,
+        mode === 'rectify' ? h('p', { class: 'hint' }, 'Cliquez dans l\'ordre les 4 angles d\'un rectangle connu sur le calque (contour du bâtiment, pièce, dalle…), puis indiquez ses dimensions réelles : le plan est remis d\'aplomb.') : null,
+        mode === 'scale' ? h('p', { class: 'hint' }, 'Cliquez deux points du calque dont vous connaissez la distance réelle (cote du plan, longueur de façade…).') : null,
+        A.length ? h('div', { class: 'list' }, A.map((a, i) => h('div', { class: 'li' },
+          h('span', { class: 'n', style: { background: errs[i] == null ? 'var(--jaune)' : errs[i] < 0.05 ? 'var(--vert)' : errs[i] < 0.2 ? 'var(--jaune)' : 'var(--rouge)' } }, i + 1),
+          h('span', { class: 't' }, errs[i] != null ? `écart ${(errs[i] * 100).toFixed(0)} cm` : 'ancrage'),
+          h('button', { class: 'btn ghost small', title: 'Retirer', onclick: () => { this.commit(); L.anchors.splice(i, 1); this.plan.solveLayer(L); } }, '✕')))) : null,
+        A.length ? h('p', { class: 'hint' }, `${A.length} ancrage(s) · transformation : ${kinds[Math.min(4, A.length)]}`) : null,
+        h('div', { class: 'btns' },
+          h('button', { class: 'btn small', disabled: idx >= p.layers.length - 1, onclick: () => { this.commit(); p.layers.splice(idx, 1); p.layers.splice(idx + 1, 0, L); this.changed(); } }, '↑ Monter'),
+          h('button', { class: 'btn small', disabled: idx <= 0, onclick: () => { this.commit(); p.layers.splice(idx, 1); p.layers.splice(idx - 1, 0, L); this.changed(); } }, '↓ Descendre'),
+          A.length ? h('button', { class: 'btn small', onclick: () => { this.commit(); L.anchors = []; this.changed(); } }, 'Effacer les ancrages') : null,
+          h('button', { class: 'btn small danger', onclick: async () => { if (!(await confirmBox('Supprimer le calque', `Supprimer « ${L.name} » ?`, 'Supprimer'))) return; this.commit(); p.layers = p.layers.filter(x => x !== L); this.activeLayerId = p.layers.at(-1)?.id || null; if (this.plan.tool === 'layer' && !p.layers.length) this.plan.setTool('select'); this.changed(); } }, 'Supprimer')));
+      sec.append(det);
+    }
+    sec.append(h('div', { class: 'btns', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: () => this.addLayer() }, '+ Ajouter un calque')));
+    return sec;
   }
   legend() {
     return h('section', {}, h('h3', {}, 'Carte des dégâts'),
@@ -691,7 +894,7 @@ class App {
     const list = h('div', { class: 'list' });
     for (const { pin, pp } of items) list.append(h('div', { class: 'li' + (this.selPinId === pin.id ? ' sel' : ''), onclick: () => { this.selPinId = pin.id; if (pp) this.pano.lookAt(pin.lon, pin.lat); else if (this.view === '3d') this.v3.focusPin(pin); this.refreshPanel(); if (!pp) this.v3.rebuild(); }, ondblclick: () => this.editPin(pp, pin) },
       h('span', { class: 'n', style: { background: pinColor(pin) } }, pin.num), h('span', { class: 't' }, pin.title),
-      pin.attachments?.length ? h('span', { class: 's', title: 'Photos d\'expertise' }, '📷 ' + pin.attachments.length) : null,
+      pin.attachments?.length ? h('button', { class: 'btn ghost small', title: 'Voir les photos d\'expertise', onclick: (e) => { e.stopPropagation(); this.pinViewer(pp, pin); } }, '📷 ' + pin.attachments.length) : null,
       h('button', { class: 'btn ghost small', title: 'Modifier', onclick: (e) => { e.stopPropagation(); this.editPin(pp, pin); } }, '✎')));
     if (!items.length) list.append(h('p', { class: 'hint' }, empty));
     return h('section', {}, h('h3', {}, title + ' ', h('span', { class: 'tag' }, items.length)), list);

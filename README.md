@@ -6,14 +6,17 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 
 ## Fonctions
 
-### Plan 2D (façon Sweet Home 3D)
-- Murs, pièces (murs créés automatiquement), portes, fenêtres, cotes, étiquettes.
-- Saisie des longueurs au clavier pendant le tracé (`3.45` puis Entrée), Maj = angles droits, accrochage grille et extrémités.
-- **Volumes libres** (meubles, objets, blocs) pour les éléments hors plan.
-- **Calque photo** : plan scanné, croquis, vue aérienne… déplacé puis mis à l'échelle sur deux points de distance connue (Alt + clic).
+### Plan 2D (tracé façon SketchUp)
+- Murs : clic-clic ou appuyer-glisser-relâcher. Inférences en couleur : axe X (rouge), axe Y (vert), perpendiculaire / parallèle au segment précédent ou à un mur en biais (violet), extrémité, milieu, alignement avec un point existant.
+- **Maj** verrouille la direction en cours ; **→** verrouille l'axe X, **←** l'axe Y.
+- **Saisie des cotes** en bas à droite : tapez `3,45` puis Entrée pendant un tracé ; `4,5;3,2` pour une pièce rectangle ou un volume (`l;p;h`).
+- Pièce rectangle (2 clics), pièce libre (angles droits proposés automatiquement), portes, fenêtres, cotes, étiquettes, **volumes libres**.
+- Chaque outil revient en **navigation** une fois l'objet créé (Espace ou Échap à tout moment).
+- **Calques** multiples (plans scannés, photos, vues aériennes, photos de drone) : nom, opacité, ordre, verrouillage, affichage au sol en 3D. Calage par **ancrages** (point du calque → position réelle) : 2 points = échelle et rotation, 3 = affine, 4 et plus = correction de perspective ; **redressement** d'un plan photographié de biais en cliquant les 4 angles d'un rectangle connu ; mise à l'échelle sur 2 points.
 - **Carte des dégâts** : chaque pièce, mur ou volume reçoit un état (non atteint → détruit) pour visualiser la propagation.
 
 ### Vue 3D (façon SketchUp pour les volumes)
+- Navigation SketchUp : **clic molette = orbite**, Maj + clic molette = panoramique, molette = zoom vers le curseur.
 - Maquette générée automatiquement à partir du plan (ouvertures découpées dans les murs).
 - Volumes manipulables directement : déplacer (G), pivoter (R), étirer (S).
 - **Calage photo** : une photo est posée devant la maquette ; on règle caméra et focale jusqu'à superposer les arêtes (équivalent de « Adapter une photo »).
@@ -27,11 +30,14 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 - **Relevé de pièce depuis la photo** : on clique les angles au pied des murs ; la hauteur de l'appareil donne l'échelle (distance = h / tan(angle sous l'horizon)). Option angles droits, hauteur sous plafond mesurée sur un angle mur/plafond. La pièce et ses murs sont créés sur le plan, à leur place.
 - **Superposition de la maquette** sur la photo pour contrôler le calage.
 - **Calage sur la maquette** : les angles des murs (pied en cyan, tête en violet) et les **repères** (losanges jaunes posés sur le plan) apparaissent sur la photo ; on les glisse sur les vrais angles. 1 point cale l'orientation, 2 la position, 3 et plus la hauteur de l'appareil (écart affiché en degrés pour chaque point). Toutes les photos calées sur la même maquette sont de fait calées entre elles.
+- **Objet 3D dessiné dans la photo** : 2 angles au pied de l'objet, un point du côté opposé, puis le sommet → le volume est créé dans la maquette, cotes affichées en direct.
+- Cotes en direct pendant le relevé de pièce ; arêtes verticales des volumes superposées à la photo.
 - **Photo comparée** : seconde photo au même point (avant / après déblaiement…), fondu et alignement.
 
 ### Indices et photos d'expertise
 - Indices posés **sur la photo 360°** ou **directement sur la maquette 3D** (murs, sols, volumes), numérotation commune.
 - Les indices de la maquette apparaissent aussi dans chaque photo 360° calée, et inversement.
+- Un clic sur un indice ouvre directement sa **fiche avec ses photos** (ou la vue 360° correspondante).
 - **Photos d'expertise** jointes à chaque indice (glisser-déposer), visionneuse plein écran avec légende par photo ; légendes reprises dans les figures du rapport.
 
 ### Rapport (fenêtre séparée, 2e écran)
@@ -65,6 +71,12 @@ HTML/CSS/JavaScript sans étape de compilation. Bibliothèques chargées par CDN
 | `js/rapport.js` | Rapport, numérotation, bibliographie |
 | `js/model.js` | Modèle de données, migration, export .rcci |
 | `js/backend.js`, `js/db.js` | Accès aux données (local aujourd'hui, plateforme demain) |
+
+### Historique et travail à plusieurs
+- **Journal** de toutes les modifications (qui, quoi, quand), filtrable par enquêteur.
+- **Versions** automatiques (toutes les 20 min, avant chaque fusion ou restauration) et manuelles, restaurables.
+- **Fusion** du fichier .rcci d'un collègue : les éléments ajoutés sont repris, la modification la plus récente l'emporte, les suppressions sont respectées.
+- Page de garde du rapport renseignée avec l'enquêteur de la session, chaque champ restant modifiable.
 
 ## Vers une plateforme commune
 
