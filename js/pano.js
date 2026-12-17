@@ -96,8 +96,8 @@ export function nelderMead(f, x0, step, iters) {
   return S[F.indexOf(Math.min(...F))];
 }
 
-const VERT = `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
-const FRAG = `uniform sampler2D map; uniform sampler2D map2; uniform float mixv; uniform float off2; uniform float bright; varying vec3 vDir;
+export const VERT = `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
+export const FRAG = `uniform sampler2D map; uniform sampler2D map2; uniform float mixv; uniform float off2; uniform float bright; varying vec3 vDir;
 const float PI = 3.141592653589793;
 void main(){ vec3 d = normalize(vDir); float lon = atan(d.z, d.x); float lat = asin(clamp(d.y,-1.0,1.0));
  vec2 uv = vec2(lon/(2.0*PI)+0.5, lat/PI+0.5); vec4 c = texture2D(map, uv);
@@ -106,7 +106,7 @@ void main(){ vec3 d = normalize(vDir); float lon = atan(d.z, d.x); float lat = a
  #include <colorspace_fragment>
 }`;
 
-async function loadTex(renderer, id) {
+export async function loadTex(renderer, id) {
   const url = await blobURL(id);
   const tex = await new THREE.TextureLoader().loadAsync(url);
   tex.colorSpace = THREE.SRGBColorSpace; tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false;

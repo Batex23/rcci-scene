@@ -34,6 +34,7 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 - **Double-clic sur un objet** : il est isolé comme un groupe SketchUp ; « Terminer l'objet » ou Échap pour sortir. + Bloc, + Cylindre, + Prisme pour composer téléviseur, meuble, poutre, véhicule…
 
 ### Retouche d'un objet dans la photo 360°
+- **La palette de modélisation est aussi en bas de la vue 360°** : choisir un outil passe en « modélisation dans la photo » — la caméra se place exactement au point de prise de vue, la photo sert de fond et la maquette est translucide par-dessus. Tous les outils (ligne, rectangle, pousser/tirer, déplacer, copies…) y fonctionnent ; glisser pour regarder autour, molette pour zoomer, « Retour à la photo » pour revenir.
 - **Double-clic sur les arêtes d'un objet** dans la vue 360° (photo calée) : l'objet passe en rouge avec des poignées.
 - Ronds blancs = sommets, carrés = milieux d'arêtes, rond orange = hauteur, carré bleu = tout l'objet. **Maj** pendant le glissement = déplacement vertical.
 - On fait coïncider l'objet avec la photo, puis Échap, double-clic dans le vide ou « Terminer ». « Modifier en 3D » ouvre l'objet dans la vue 3D.

@@ -405,6 +405,8 @@ class App {
   // ------------------------------------------------------------------ Vues
   isActive(v) { return this.view === v && $('#home').classList.contains('hidden'); }
   setView(v) {
+    let look = null;
+    if (this.photoModel) { look = this.v3.photoLook(); this.photoModel = false; if (this.v3.edit) this.v3.exitGroup(); this.v3.exitPhoto(); }
     this.view = v;
     document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
     ['plan', '3d', 'pano', 'photos'].forEach(k => $('#view-' + k).classList.toggle('hidden', k !== v));
@@ -412,23 +414,44 @@ class App {
     this.v3.setActive(v === '3d'); this.pano.setActive(v === 'pano');
     if (v === 'plan') { this.plan.resize(); this.plan.setTool(this.plan.tool); }
     if (v === '3d') { if (this.v3.dirty) this.v3.rebuild(); if (!this._framed) { this.v3.frame(); this._framed = true; } this.hint('Molette enfoncée = tourner, Maj + molette = se déplacer, molette = zoom. Palette du bas : dessiner (L, A, R, C) puis pousser/tirer (P). Double-clic sur un objet pour le modifier.'); }
-    if (v === 'pano') this.loadPano();
+    if (v === 'pano') { if (look) { this.pano.lon = look.lon; this.pano.lat = look.lat; this.pano.camera.fov = look.fov; this.pano.camera.updateProjectionMatrix(); } this.loadPano(); }
     if (v === 'photos') { this.photosView.render(); this.hint('Toutes les photos de l\'affaire. Cliquez une miniature pour ouvrir la vue 360° correspondante.'); }
     if (v !== '3d' && this.v3.edit) this.v3.exitGroup();
     this.renderToolbar(); this.refreshPanel();
   }
+  // Modélisation par-dessus la photo 360° : la vue 3D prend le point de vue et la photo de la vue 360°
+  async startPhotoModel(tool) {
+    const pp = this.pano.pp;
+    if (!pp?.photoBlobId) { toast('Associez d\'abord une photo 360° à ce point de vue.'); return; }
+    const look = { lon: this.pano.lon, lat: this.pano.lat, fov: this.pano.camera.fov };
+    this.setPanoMode('nav');
+    this.setView('3d'); this._framed = true;
+    this.photoModel = true;
+    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === 'pano'));
+    await this.v3.enterPhoto(pp, look);
+    this.v3.mode = 'edit'; this.v3.mod.setTool(tool);
+    this.renderToolbar(); this.refreshPanel();
+    toast('Modélisation dans la photo ' + pp.name + ' : glisser pour regarder, double-clic sur un objet pour le modifier.', 3500);
+  }
+  exitPhotoModel() { this.setView('pano'); }
   hint(t) { $('#statusHint').textContent = t; $('#statusHint').title = t; }
 
   // Palette de modélisation en bas de la vue 3D (raccourcis SketchUp)
   renderPalette() {
     const pal = $('#palette3d'); if (!pal) return;
-    pal.classList.toggle('hidden', this.view !== '3d' || !this.p);
-    if (this.view !== '3d') return;
-    const T = this.v3.mod.tool, E = this.v3.edit;
-    const b = (id, icon, label, key) => h('button', { class: 'pal-btn' + (T === id ? ' on' : ''), title: `${label} (${key})`, onclick: () => { this.v3.mode = 'edit'; this.v3.mod.setTool(id); this.renderToolbar(); }, html: `<svg viewBox="0 0 24 24">${ICON[icon]}</svg><span>${label}</span><kbd>${key}</kbd>` });
+    const inPano = this.view === 'pano';
+    pal.classList.toggle('hidden', !(this.view === '3d' || inPano) || !this.p);
+    if (this.view !== '3d' && !inPano) return;
+    const host = $(inPano ? '#view-pano' : '#view-3d'); if (pal.parentElement !== host) host.append(pal);
+    const T = inPano ? 'select' : this.v3.mod.tool, E = inPano ? null : this.v3.edit;
+    const pick = (id) => {
+      if (inPano) { if (id === 'select') this.setPanoMode('nav'); else this.startPhotoModel(id); return; }
+      this.v3.mode = 'edit'; this.v3.mod.setTool(id); this.renderToolbar();
+    };
+    const b = (id, icon, label, key) => h('button', { class: 'pal-btn' + (T === id ? ' on' : ''), title: `${label} (${key})`, onclick: () => pick(id), html: `<svg viewBox="0 0 24 24">${ICON[icon]}</svg><span>${label}</span><kbd>${key}</kbd>` });
     const div = h('input', { type: 'number', min: 2, max: 50, value: this.v3.mod.div, title: 'Nombre de segments', class: 'pal-num', onchange: (e) => { this.v3.mod.div = Math.max(2, parseInt(e.target.value) || 2); } });
     const grp = (...x) => h('div', { class: 'pal-grp' }, ...x);
-    pal.replaceChildren(
+    pal.replaceChildren(...[
       grp(b('select', 'select', 'Sélection', 'Espace')),
       grp(b('line', 'line', 'Ligne', 'L'), b('arc', 'arc', 'Arc', 'A'), b('rect', 'rect', 'Rectangle', 'R'), b('circle', 'circle', 'Cercle', 'C')),
       grp(b('push', 'push', 'Pousser / tirer', 'P'), b('move', 'move', 'Déplacer', 'M'), b('rotate', 'rotate', 'Pivoter', 'Q'), b('scale', 'scale', 'Échelle', 'S')),
@@ -436,7 +459,7 @@ class App {
       E ? grp(h('button', { class: 'pal-btn', title: 'Ajouter un bloc', onclick: () => this.v3.addPart('box'), html: `<svg viewBox="0 0 24 24">${ICON.box}</svg><span>+ Bloc</span>` }),
         h('button', { class: 'pal-btn', title: 'Ajouter un cylindre', onclick: () => this.v3.addPart('cyl'), html: `<svg viewBox="0 0 24 24">${ICON.cyl}</svg><span>+ Cylindre</span>` }),
         h('button', { class: 'pal-btn', title: 'Ajouter un prisme', onclick: () => this.v3.addPart('prism'), html: `<svg viewBox="0 0 24 24">${ICON.prism}</svg><span>+ Prisme</span>` })) : null,
-      E ? grp(h('button', { class: 'pal-btn done', onclick: () => this.v3.exitGroup(), html: `<svg viewBox="0 0 24 24">${ICON.exit}</svg><span>Terminer l'objet</span><kbd>Échap</kbd>` })) : null);
+      E ? grp(h('button', { class: 'pal-btn done', onclick: () => this.v3.exitGroup(), html: `<svg viewBox="0 0 24 24">${ICON.exit}</svg><span>Terminer l'objet</span><kbd>Échap</kbd>` })) : null].filter(Boolean));
   }
 
   renderToolbar() {
@@ -456,6 +479,10 @@ class App {
         ...sep(), btn('fit', 'Recadrer', () => this.plan.fit()), btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()));
     } else if (this.view === 'photos') {
       tb.append(btn('photo', 'Importer', () => this.photosView.importFiles()), ...sep(), btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()));
+    } else if (this.view === '3d' && this.photoModel) {
+      tb.append(btn('nav', 'Retour à la photo', () => this.exitPhotoModel()), ...sep(),
+        btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()),
+        ...(this.v3.edit ? [...sep(), btn('exit', 'Fermer l\'objet', () => this.v3.exitGroup())] : []));
     } else if (this.view === '3d' && this.v3.edit) {
       tb.append(btn('fit', 'Recadrer', () => this.v3.focusVolume(this.v3.vol())), btn('top', 'Dessus', () => this.v3.topView()), ...sep(),
         btn('undo', 'Annuler', () => this.undo()), btn('redo', 'Rétablir', () => this.redo()), ...sep(),

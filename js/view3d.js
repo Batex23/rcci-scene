@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { DAMAGE, dist } from './model.js';
-import { panoDir } from './pano.js';
+import { panoDir, VERT, FRAG, loadTex } from './pano.js';
 import { Modeler } from './model3d.js';
 import { volParts, legacyParts, partEdges, faceNormal, faceCenter, faceArea, extrudeFace, splitFace, syncDims, scaleParts, boxPart, cylPart, prismPart, clonePart, bbox, len, sub } from './mesh.js';
 
@@ -61,7 +61,12 @@ export class View3D {
     this._bind();
     new ResizeObserver(() => this.resize()).observe(host);
     this.dirty = true;
-    const loop = () => { requestAnimationFrame(loop); if (!this.active) return; this.controls.update(); this.renderer.render(this.scene, this.camera); };
+    const loop = () => {
+      requestAnimationFrame(loop); if (!this.active) return; this.controls.update();
+      if (this.photo) { const off = this.controls.target.clone().sub(this.camera.position); this.camera.position.copy(this.photo.P); this.controls.target.copy(this.photo.P).add(off); this.camera.lookAt(this.controls.target); }
+      this.renderer.render(this.scene, this.camera);
+    };
+    this.renderer.domElement.addEventListener('wheel', e => { if (!this.photo) return; e.preventDefault(); e.stopImmediatePropagation(); this.setFov(Math.max(15, Math.min(110, this.camera.fov * Math.exp(e.deltaY * 0.001)))); }, { passive: false, capture: true });
     loop();
   }
   get p() { return this.app.p; }
@@ -233,6 +238,7 @@ export class View3D {
     g.updateMatrixWorld(true);
     if (!ghost) this.buildMarkers(solids);
     g.updateMatrixWorld(true);
+    if (this.photo) this.photoLook3D();
     if (E) this.updateHighlights();
     else if (sel?.type === 'volume' && this.volMeshes.has(sel.id)) this.tc.attach(this.volMeshes.get(sel.id));
   }
@@ -566,6 +572,59 @@ export class View3D {
     const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
     this.controls.target.copy(c);
     this.camera.position.set(c.x, Math.max(s.x, s.z) * 1.3 + 2, c.z + 0.001);
+  }
+  // ---------------------------------------------------------------- Modélisation dans la photo 360°
+  // La caméra est placée au point de prise de vue, la photo sert de fond : on modélise « par-dessus » la photo.
+  async enterPhoto(pp, look) {
+    if (this.photo) this.exitPhoto({ keepView: true });
+    const P = new THREE.Vector3(pp.x, pp.camHeight ?? 1.6, pp.y);
+    const mat = new THREE.ShaderMaterial({ uniforms: { map: { value: null }, map2: { value: null }, mixv: { value: 0 }, off2: { value: 0 }, bright: { value: 1 } }, vertexShader: VERT, fragmentShader: FRAG, side: THREE.BackSide, depthWrite: false, depthTest: false });
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(100, 96, 64), mat);
+    sphere.position.copy(P); sphere.rotation.y = -pp.yaw; sphere.renderOrder = -10; sphere.frustumCulled = false;
+    sphere.raycast = () => {};
+    this.photo = { pp, P, sphere, saved: this.getView(), bg: this.scene.background };
+    this.scene.add(sphere); this.scene.background = new THREE.Color('#15171c'); this.grid.visible = false;
+    Object.assign(this.controls, { enableZoom: false, enablePan: false, enableDamping: false, rotateSpeed: -0.35 });
+    this.camera.fov = look?.fov || 75; this.camera.updateProjectionMatrix();
+    const d = panoDir(look?.lon || 0, look?.lat || 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), -pp.yaw);
+    this.camera.position.copy(P); this.controls.target.copy(P).add(d.multiplyScalar(0.05)); this.camera.lookAt(this.controls.target);
+    this.rebuild();
+    const tex = await loadTex(this.renderer, pp.photoBlobId);
+    if (this.photo?.sphere === sphere) mat.uniforms.map.value = tex; else tex.dispose();
+  }
+  photoLook() {
+    const d = this.controls.target.clone().sub(this.camera.position).normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), this.photo?.pp.yaw || 0);
+    return { lon: Math.atan2(d.z, d.x), lat: Math.asin(Math.max(-1, Math.min(1, d.y))), fov: this.camera.fov };
+  }
+  exitPhoto({ keepView = false } = {}) {
+    const ph = this.photo; if (!ph) return;
+    this.scene.remove(ph.sphere); ph.sphere.geometry.dispose(); ph.sphere.material.uniforms.map.value?.dispose(); ph.sphere.material.dispose();
+    this.scene.background = ph.bg; this.grid.visible = true;
+    Object.assign(this.controls, { enableZoom: true, enablePan: true, enableDamping: true, rotateSpeed: 1 });
+    this.photo = null;
+    if (!keepView) this.setView(ph.saved);
+    this.rebuild();
+  }
+  // maquette translucide pour laisser voir la photo
+  photoLook3D() {
+    const E = this.edit, P = this.photo.P;
+    // le repère du point de vue lui-même boucherait l'image
+    for (const o of this.group.children) {
+      const near = Math.hypot(o.position.x - P.x, o.position.z - P.z) < 0.8;
+      if (near && (o.userData?.type === 'photo' || o.isSprite || (o.isMesh && !o.userData?.type))) o.visible = false;
+    }
+    this.group.traverse(o => {
+      if (!o.material || o === this.photo?.sphere) return;
+      const t = o.userData?.type, ms = Array.isArray(o.material) ? o.material : [o.material];
+      if (o.isMesh && (t === 'room' || (o.material.map && o.parent === this.group))) { o.visible = false; return; }
+      const inEdit = E && o.userData?.volId === E.volId;
+      for (const m of ms) {
+        if (o.isMesh) { m.transparent = true; m.depthWrite = false; m.opacity = Math.min(m.opacity ?? 1, inEdit ? 0.45 : t === 'wall' || t === 'opening' ? 0.12 : 0.3); }
+        else if (o.isLineSegments) { m.transparent = true; m.opacity = Math.max(m.opacity, inEdit ? 1 : 0.7); }
+        m.needsUpdate = true;
+      }
+      if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; }
+    });
   }
   getView() { return { pos: this.camera.position.toArray(), target: this.controls.target.toArray(), fov: this.camera.fov }; }
   setView(v) {
