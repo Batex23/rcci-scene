@@ -236,7 +236,7 @@ export class View3D {
     const solids = g.children.slice();
     this.solids = solids;
     g.updateMatrixWorld(true);
-    if (!ghost) this.buildMarkers(solids);
+    if (!ghost && !this.noMarkers && !this.photo) this.buildMarkers(solids);
     g.updateMatrixWorld(true);
     if (this.photo) this.photoLook3D();
     if (E) this.updateHighlights();

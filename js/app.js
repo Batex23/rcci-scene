@@ -13,7 +13,7 @@ import { PhotosView } from './photos.js';
 import { calibratePhoto } from './photocal.js';
 import { worldToLonLat } from './pano.js';
 import { syncDims, scaleParts, legacyParts, bbox } from './mesh.js';
-import { demoProject } from './demo.js';
+import { demoProject, buildDemoMedia } from './demo.js';
 
 const $ = (s) => document.querySelector(s);
 const ICON = {
@@ -116,6 +116,41 @@ class App {
     this.setView('plan');
     setTimeout(() => this.plan.fit(), 30);
     this.v3.dirty = true;
+    $('#btnTour').classList.toggle('hidden', !p.demo);
+  }
+  // ------------------------------------------------------------------ Affaire de démonstration + visite guidée
+  async createDemo() {
+    const p = demoProject(); await saveProject(p); await this.open(p);
+    const ov = h('div', { class: 'demo-wait' }, h('div', {}, h('b', {}, 'Préparation de l\'affaire de démonstration'), h('span', {}, 'Génération des photos 360° de synthèse…')));
+    document.body.append(ov);
+    try { await buildDemoMedia(this, (t) => { ov.querySelector('span').textContent = t; }); }
+    catch (e) { console.error(e); toast('Une partie des images de démonstration n\'a pas pu être générée.'); }
+    ov.remove();
+    await this.plan.loadLayers(); this.v3.dirty = true; this.plan.fit(); this.refreshPanel();
+    this.demoTour();
+  }
+  demoTour() {
+    const p = this.p, vol = (n) => p.volumes.find(v => v.name.startsWith(n)), ppn = (n) => p.photoPoints.find(x => x.name === n);
+    const pinT = (t) => [...p.photoPoints.flatMap(pp => pp.pins.map(pin => ({ pp, pin }))), ...p.pins3d.map(pin => ({ pp: null, pin }))].find(x => x.pin.title.startsWith(t));
+    const go3d = () => { this.setView('3d'); if (this.v3.dirty) this.v3.rebuild(); };
+    const steps = [
+      ['Plan 2D et carte des dégâts', 'Murs, pièces, ouvertures, cotes et étiquettes. Les couleurs des pièces suivent les niveaux de dégâts. Le plan cadastral est un calque (onglet Calques). Outil Murs : clic, Maj pour bloquer l\'axe, longueur tapée au clavier.', () => { this.setView('plan'); this.plan.fit(); }],
+      ['Maquette 3D', 'Générée automatiquement à partir du plan. Molette enfoncée = tourner, Maj + molette = se déplacer, molette = zoom.', () => { go3d(); this.v3.frame(); }],
+      ['Objet composé : le véhicule', 'Double-clic sur un objet pour l\'isoler (comme un groupe SketchUp) : caisse, habitacle et 4 roues sont des pièces modifiables.', () => { go3d(); const v = vol('Véhicule'); this.v3.enterGroup(v.id); this.v3.focusVolume(v); }],
+      ['Modéliser avec la palette du bas', 'Rectangle (R) : cliquez au sol, tapez « 1,2;0,6 » puis Entrée, puis Pousser/tirer (P) et tapez la hauteur. Flèches → ← ↑ : bloquer l\'axe X, Y ou Z (ou le plan du rectangle).', () => { go3d(); if (this.v3.edit) this.v3.exitGroup(); this.v3.camera.position.set(-1, 6, 12); this.v3.controls.target.set(-2, 0, 4); this.v3.mod.setTool('rect'); this.renderToolbar(); }],
+      ['Photo 360° et indices', 'Indices épinglés dans la photo (P1, séjour). Clic sur une pastille = ses photos d\'expertise ; double-clic sur un indice de la maquette = la 360° la plus proche.', () => { const x = pinT('Indice en V'); this.openPano(x.pp.id, x.pin.id); }],
+      ['Avant / après sinistre', 'Le point P1 possède une photo « avant sinistre » : faites glisser le curseur « Comparer » dans le panneau de droite.', () => { const pp = ppn('P1'); pp.compare.mix = 0.5; this.openPano(pp.id); setTimeout(() => this.pano.applyCompare(), 600); }],
+      ['Modéliser par-dessus la photo', 'Tous les outils de la palette fonctionnent sur la photo 360° : la caméra est placée au point de prise de vue. « Retour à la photo » pour revenir.', async () => { const pp = ppn('P1'); await this.openPano(pp.id); setTimeout(() => this.startPhotoModel('select'), 700); }],
+      ['Ajuster un objet sur la photo', 'Double-clic sur les arêtes d\'un objet dans la vue 360° : poignées de sommets, d\'arêtes, de hauteur et de position.', async () => { const pp = ppn('P1'); await this.openPano(pp.id); setTimeout(() => { const v = vol('Canapé'), ll = worldToLonLat(pp, { x: v.x, y: v.y, z: 0.5 }); this.pano.lookAt(ll.lon, ll.lat); this.enterPanoObject(v.id); }, 700); }],
+      ['Photos d\'expertise d\'un indice', 'Visionneuse avec légendes, annotation et envoi au rapport.', () => { const x = pinT('Multiprise'); this.pinViewer(x.pp, x.pin); }],
+      ['Onglet Photos', 'Toutes les photos de l\'affaire avec commentaire et localisation. « IMG_0425 » n\'est pas localisée : à placer sur le plan.', () => this.setView('photos')],
+      ['Photo calée sur la maquette', 'La photo « IMG_0412 » est calée : la vue 3D reprend exactement son point de vue.', () => { const ph = p.photos.find(x => x.cam); if (ph) this.viewPhotoIn3D(ph); }],
+      ['Historique et travail à plusieurs', 'Journal des modifications, versions, fusion d\'un fichier .rcci envoyé par un collègue.', () => this.showHistory()],
+      ['Rapport', 'Rapport NFPA 921 pré-rédigé dans une fenêtre séparée : figures numérotées, renvois, bibliographie, impression PDF.', () => this.openReport()],
+    ];
+    const list = h('ol', { class: 'tour' }, steps.map(([t, d, fn], i) => h('li', {}, h('div', {}, h('b', {}, t), h('p', {}, d)),
+      h('button', { class: 'btn small primary', onclick: async () => { document.querySelector('.modal-back')?.remove(); await fn(); toast(`${i + 1}. ${t}`, 2500); } }, 'Montrer'))));
+    modal({ title: 'Visite guidée de la démonstration', large: true, body: h('div', {}, h('p', { class: 'hint' }, 'Affaire entièrement fictive ; les photos sont des images de synthèse générées à partir de la maquette. Cliquez « Montrer » pour aller à chaque fonction. Le bouton « Visite guidée » en haut rouvre cette liste.'), list), actions: [{ label: 'Fermer', class: 'primary', value: null }] });
   }
   async _save() {
     if (!this.p) return;
@@ -141,7 +176,8 @@ class App {
       Object.assign(p.meta, { adresse: r.adresse, commune: r.commune, dateSinistre: r.dateSinistre });
       await saveProject(p); this.open(p);
     };
-    $('#btnDemo').onclick = async () => { const p = demoProject(); await saveProject(p); this.open(p); };
+    $('#btnDemo').onclick = () => this.createDemo();
+    $('#btnTour').onclick = () => this.demoTour();
     $('#btnImport').onclick = async () => {
       const f = await pickFile('.rcci,.zip'); if (!f) return;
       try { const p = await importProject(f); toast('Affaire importée'); this.open(p); } catch (e) { console.error(e); toast('Fichier illisible'); }

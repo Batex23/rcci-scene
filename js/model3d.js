@@ -26,7 +26,7 @@ export class Modeler {
 
   // ---------------------------------------------------------------- outil courant
   setTool(t) {
-    this.tool = t; this.d = null; this.typed = ''; this.clearPreview();
+    this.tool = t; this.d = null; this.lock = null; this.typed = ''; this.clearPreview();
     const V = this.view;
     V.controls.mouseButtons.LEFT = t === 'select' ? THREE.MOUSE.ROTATE : null;
     if (V.edit) {
@@ -38,12 +38,12 @@ export class Modeler {
     this.vcb(null);
     const H = {
       select: 'Sélection : clic = face / arête / sommet, double-clic = objet. Molette enfoncée = tourner, Maj + molette = se déplacer.',
-      line: 'Ligne (L) : cliquez point par point (sur une face ou au sol). Couper une face : partez d\'un bord et finissez sur un autre bord. Fermer le contour crée une face. Tapez une longueur + Entrée.',
+      line: 'Ligne (L) : cliquez point par point (sur une face ou au sol). Flèches → ← ↑ = bloquer sur l\'axe X, Y ou Z. Couper une face : partez d\'un bord et finissez sur un autre bord. Fermer le contour crée une face. Tapez une longueur + Entrée.',
       arc: 'Arc (A) : début, fin, puis la flèche de l\'arc. D\'un bord à l\'autre d\'une face, l\'arc la découpe.',
-      rect: 'Rectangle (R) : deux angles opposés, ou tapez « 1,2;0,6 » + Entrée. Puis Pousser/tirer (P) pour lui donner du volume.',
+      rect: 'Rectangle (R) : deux angles opposés, ou tapez « 1,2;0,6 » + Entrée. Flèches : ↑ = au sol, → / ← = plan vertical. Puis Pousser/tirer (P) pour lui donner du volume.',
       circle: 'Cercle (C) : le centre puis le rayon (ou tapez le rayon + Entrée).',
       push: 'Pousser / tirer (P) : cliquez une face et tirez (ou cliquez-déplacez-cliquez). Ctrl = nouvelle extrusion. Tapez la distance + Entrée.',
-      move: 'Déplacer (M / G) : cliquez un sommet, une arête, une face ou une pièce, puis la destination (inférences sur les axes). Ctrl = copier, puis « *5 » pour 5 copies ou « /4 » pour répartir.',
+      move: 'Déplacer (M / G) : cliquez un sommet, une arête, une face ou une pièce, puis la destination (inférences sur les axes). Flèches = bloquer l\'axe. Ctrl = copier, puis « *5 » pour 5 copies ou « /4 » pour répartir.',
       rotate: 'Pivoter (Q) : sélectionnez puis utilisez les anneaux.', scale: 'Échelle (S) : sélectionnez puis tirez les poignées.',
       divide: 'Diviser : cliquez une arête pour la couper en segments égaux (nombre réglable, ou tapez « /5 »).',
       erase: 'Gomme (E) : cliquez l\'arête entre deux faces dans le même plan pour les fusionner.',
@@ -163,12 +163,34 @@ export class Modeler {
   }
   currentInfer(e) {
     const d = this.d;
-    if (this.tool === 'move' && d) return this.infer(e, { from: d.start, exclude: d.exclude });
+    if (this.tool === 'move' && d) return this.lock ? this.lockedInfer(e, d.start) : this.infer(e, { from: d.start, exclude: d.exclude });
     if (DRAW.includes(this.tool) && d) {
       const last = d.pts?.at(-1)?.p || d.a?.p;
+      if (this.lock && (this.tool === 'line' || (this.tool === 'arc' && !d.b))) return this.lockedInfer(e, last);
       return this.infer(e, { from: last, plane: d.plane });
     }
-    return this.infer(e);
+    const q = this.infer(e);
+    // plan imposé par les flèches pour le premier point d'un rectangle / cercle / arc
+    if (q && this.lock && ['rect', 'circle', 'arc'].includes(this.tool)) q.plane = lockPlane(this.lock, q.p);
+    return q;
+  }
+  // Flèches du clavier (comme SketchUp) : → axe rouge (X), ← axe vert (Y), ↑ axe bleu (Z, vertical), ↓ libère.
+  // Ligne / arc / déplacer : la direction est bloquée sur l'axe. Rectangle / cercle : le tracé se fait dans le plan perpendiculaire à l'axe.
+  setLock(key) {
+    const i = { ArrowRight: 0, ArrowLeft: 1, ArrowUp: 2 }[key];
+    const next = i == null ? null : AXES[i];
+    this.lock = next && this.lock !== next ? next : null;
+    const d = this.d;
+    if (d?.a && ['rect', 'circle'].includes(this.tool)) d.plane = this.lock ? lockPlane(this.lock, d.a.p) : d.a.plane;
+    const planeTools = ['rect', 'circle'].includes(this.tool) || (this.tool === 'arc' && !d);
+    const names = ['X (rouge)', 'Y (vert)', 'Z (bleu, vertical)'], planes = ['vertical (face à l\'axe X)', 'vertical (face à l\'axe Y)', 'horizontal (sol)'];
+    this.app.hint(this.lock ? (planeTools ? `Tracé verrouillé dans le plan ${planes[AXES.indexOf(this.lock)]}. Même flèche ou ↓ pour libérer.` : `Direction verrouillée sur l'axe ${names[AXES.indexOf(this.lock)]}. Même flèche ou ↓ pour libérer.`) : 'Verrouillage libéré.');
+    if (this.lastE) { const q = this.currentInfer(this.lastE); this.hover = q; if (this.d) this.updateDraft(q, this.lastE); this.drawPreview(q, this.lastE); }
+  }
+  lockedInfer(e, from) {
+    const c = this.lock, t = closestOnLine(this.rayLocal(e), from, c.d);
+    if (t == null) return this.infer(e, { from });
+    return { p: add(from, scale(c.d, t)).map(r4), kind: 'axis', label: c.name + ' 🔒', color: c.color, dir: c.d, plane: this.d?.plane || lockPlane(c, from) };
   }
 
   // Premier clic hors d'un objet : on crée l'objet (groupe) à cet endroit, ou on entre dans l'objet visé
@@ -275,7 +297,7 @@ export class Modeler {
     this.app.hint('Face coupée en deux. Pousser / tirer (P) l\'une des deux parties pour créer du relief.');
     return true;
   }
-  done() { this.typed = ''; this.vcb(null); }
+  done() { this.typed = ''; this.vcb(null); this.lock = null; }
 
   // ---------------------------------------------------------------- pousser / tirer
   pushStart(e) {
@@ -344,7 +366,7 @@ export class Modeler {
     for (const i of d.idx) part.verts[i] = add(d.orig[i], delta).map(r4);
     this.view.refreshGroup(); this.vcb(fmt(len(delta)));
   }
-  moveEnd() { const d = this.d; this.d = null; this.clearPreview(); if (!d) return; this.lastMove = d; this.lastOp = 'move'; this.typed = ''; this.app.changed(); }
+  moveEnd() { const d = this.d; this.d = null; this.lock = null; this.clearPreview(); if (!d) return; this.lastMove = d; this.lastOp = 'move'; this.typed = ''; this.app.changed(); }
   // copies multiples (« *n ») ou réparties (« /n ») après un déplacement avec copie
   array(n, divide) {
     const d = this.lastMove; if (!d?.copy || n < 2) { this.app.hint('Faites d\'abord une copie : Déplacer avec Ctrl enfoncé, puis tapez « *5 » ou « /5 ».'); return; }
@@ -360,6 +382,7 @@ export class Modeler {
   // ---------------------------------------------------------------- saisie au clavier
   key(e) {
     if (!this.view.active) return false;
+    if (['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(e.key) && this.isModeling() && ['line', 'arc', 'rect', 'circle', 'move'].includes(this.tool)) { this.setLock(e.key); return true; }
     const typing = /^[0-9.,;*/xX-]$/.test(e.key) || (e.key === 'Backspace' && this.typed);
     const can = this.d || ['push', 'move', 'divide'].includes(this.tool) && (this.lastPush || this.lastMove || this.tool === 'divide');
     if (typing && this.isModeling() && can) { this.typed = e.key === 'Backspace' ? this.typed.slice(0, -1) : this.typed + e.key; this.vcb(this.typed, true); return true; }
@@ -455,6 +478,12 @@ function facePlane(part, fi) {
   let u = norm3(sub(part.verts[f[1]], o)); if (len(u) < 1e-6) u = [1, 0, 0];
   const v = norm3(cross(n, u));
   return { n, o, u, v, partId: part.id, face: fi };
+}
+function lockPlane(ax, o) {
+  const n = ax.d;
+  if (n[1]) return { n: [0, 1, 0], o, u: [1, 0, 0], v: [0, 0, 1] };
+  if (n[0]) return { n: [1, 0, 0], o, u: [0, 0, 1], v: [0, 1, 0] };
+  return { n: [0, 0, 1], o, u: [1, 0, 0], v: [0, 1, 0] };
 }
 function rayPlane(ray, o, n) {
   const d = [ray.direction.x, ray.direction.y, ray.direction.z], O = [ray.origin.x, ray.origin.y, ray.origin.z];

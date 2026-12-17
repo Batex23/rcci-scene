@@ -30,6 +30,7 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 - **Rectangle / cercle / arc** : dimensions tapées au clavier pendant le tracé (« 1,2;0,6 », rayon « 0,25 », flèche de l'arc).
 - **Pousser/tirer** : glisser ou clic-clic, puis taper la distance exacte ; Ctrl pour extruder une nouvelle partie.
 - **Déplacer** sommets, arêtes, faces ou pièces (façon Blender) ; **Ctrl + Déplacer = copie**, puis **« *3 »** pour 3 copies à intervalle régulier ou **« /3 »** pour 3 copies réparties sur la distance.
+- **Flèches du clavier (comme SketchUp)** : → bloque sur l'axe X (rouge), ← sur l'axe Y (vert), ↑ sur l'axe Z (bleu, vertical), ↓ ou la même flèche libère. Pour Ligne, Arc et Déplacer, la direction est bloquée ; pour Rectangle et Cercle, le tracé se fait dans le plan perpendiculaire (↑ = au sol, → / ← = plan vertical).
 - **Diviser** une arête en n segments (« /4 » au clavier ou champ de la palette) ; **Gomme** sur une arête pour fusionner deux faces du même plan.
 - **Double-clic sur un objet** : il est isolé comme un groupe SketchUp ; « Terminer l'objet » ou Échap pour sortir. + Bloc, + Cylindre, + Prisme pour composer téléviseur, meuble, poutre, véhicule…
 
@@ -75,6 +76,15 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 - Bibliothèque de figures alimentée par le bouton « Extraire vers le rapport » (plan, 3D, 360°, croquis) ; glisser-déposer dans le texte.
 - Tableau des constatations généré depuis les épingles.
 - Impression / PDF (A4, pieds de page avec référence et pagination) et export HTML autonome.
+
+## Affaire de démonstration
+Bouton « Affaire de démonstration » sur l'accueil : un feu de pavillon fictif complet est généré en quelques secondes, avec une **visite guidée** (bouton « 🎓 Visite guidée » en haut) qui mène à chaque fonction.
+- Pavillon et garage, carte des dégâts, cotes, étiquettes, repères de calage, calque « plan cadastral ».
+- Objets composés modifiables (canapé, téléviseur, lampadaire, table et chaises, véhicule avec ses roues…).
+- 5 points de vue 360° avec **photos de synthèse** calculées à partir de la maquette (donc parfaitement calées) et une photo « avant sinistre » à comparer sur P1.
+- 14 indices (dans les photos 360° et sur la maquette), dont plusieurs avec photos d'expertise (illustrations de synthèse).
+- Onglet Photos : une photo calée sur la maquette, une photo localisée, une photo à localiser.
+- Rapport NFPA 921 pré-rédigé avec 7 figures numérotées, renvoi et citation.
 
 ## Utilisation
 

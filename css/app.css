@@ -227,3 +227,14 @@ input[type=range] { width: 100%; accent-color: var(--rouge); }
 .obj-h.top { width: 20px; height: 20px; border-radius: 50%; background: #FF8A00; border: 3px solid #fff; }
 .obj-h.base { width: 20px; height: 20px; border-radius: 4px; background: #1E5BD8; border: 3px solid #fff; }
 .obj-h.drag { cursor: grabbing; opacity: .7; }
+.demo-wait { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; background: rgba(2,31,95,.55); }
+.demo-wait > div { background: #fff; padding: 22px 28px; border-radius: 10px; display: grid; gap: 6px; min-width: 320px; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+.demo-wait b { font-size: 17px; color: #021F5F; }
+.demo-wait span { color: #555; }
+.tour { margin: 10px 0 0; padding-left: 22px; display: grid; gap: 8px; }
+.tour li { padding: 6px 0; border-bottom: 1px solid #e5e7ef; }
+.tour li > div + button { margin-top: 4px; }
+.tour li { display: list-item; }
+.tour li > div { display: inline-block; width: calc(100% - 110px); vertical-align: top; }
+.tour li > button { float: right; }
+.tour p { margin: 2px 0 0; color: #555; font-size: 13px; }
