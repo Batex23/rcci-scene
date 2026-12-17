@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { blobURL } from './db.js';
 import { dist } from './model.js';
 import { pinColor } from './view3d.js';
-import { volParts, partEdges, toWorld } from './mesh.js';
+import { volParts, partEdges, toWorld, toLocal, legacyParts } from './mesh.js';
 
 // Direction monde (x, y = haut, z = y du plan) pour une longitude/latitude de la photo
 export function panoDir(lon, lat, yaw = 0) {
@@ -189,6 +189,7 @@ export class Pano {
       const d = drag; drag = null;
       if (d && !d.moved) this.click(e);
     });
+    el.addEventListener('dblclick', e => this.dbl(e));
     el.addEventListener('wheel', e => {
       e.preventDefault();
       this.camera.fov = Math.max(15, Math.min(110, this.camera.fov * Math.exp(e.deltaY * 0.001)));
@@ -337,14 +338,14 @@ export class Pano {
       const hz = []; for (let i = 0; i <= 128; i++) { const a = i / 128 * Math.PI * 2; hz.push(new THREE.Vector3(Math.cos(a) * 50, 0, Math.sin(a) * 50)); }
       line(hz, '#ffffff', .45);
     }
-    if (this.showModel || this.mode === 'calage') {
+    if (this.showModel || this.mode === 'calage' || this.mode === 'objedit') {
       for (const w of this.p.walls) {
         const a = toL(w.a), b = toL(w.b), at = toL(w.a, w.height), bt = toL(w.b, w.height);
         line([a, b], '#00E5FF', .9); line([at, bt], '#00E5FF', .6); line([a, at], '#00E5FF', .6); line([b, bt], '#00E5FF', .6);
       }
       for (const v of this.p.volumes) for (const part of volParts(v)) {
-        const W = part.verts.map(q => toWorld(v, q));
-        for (const [a, b] of partEdges(part)) line([toL(W[a], W[a].z), toL(W[b], W[b].z)], '#FFD400', .85);
+        const W = part.verts.map(q => toWorld(v, q)), ed = this.mode === 'objedit' && v.id === this.objId;
+        for (const [a, b] of partEdges(part)) line([toL(W[a], W[a].z), toL(W[b], W[b].z)], ed ? '#FF2D3D' : '#FFD400', ed ? 1 : .85);
       }
     }
     // objet en cours de dessin
@@ -431,6 +432,7 @@ export class Pano {
       }
       for (const c of pp.calib || []) want.set('ob_' + c.key, { kind: 'obs', c, lon: c.lon, lat: c.lat });
     }
+    if (this.mode === 'objedit') for (const hd of this.objHandles()) want.set('oh_' + hd.key, { kind: 'oh', hd, ...worldToLonLat(pp, hd.W) });
     for (const el of [...this.layer.children]) if (!want.has(el.dataset.key)) el.remove();
     for (const [key, it] of want) {
       let el = this.layer.querySelector(`[data-key="${CSS.escape(key)}"]`);
@@ -442,6 +444,7 @@ export class Pano {
         el.classList.toggle('sel', this.app.selPinId === it.pin.id);
       } else if (it.kind === 'hs') el.textContent = `${it.o.name} · ${it.D.toFixed(1)} m`;
       else if (it.kind === 'dim') el.textContent = it.txt;
+      else if (it.kind === 'oh') el._hd = it.hd;
       else if (it.kind === 'cand') el.classList.toggle('linked', it.linked);
       const pos = this.project(it.lon, it.lat, it.kind === 'cand' ? 1.05 : 1.2);
       if (!pos) { el.style.display = 'none'; continue; }
@@ -462,6 +465,10 @@ export class Pano {
       el = document.createElement('div'); el.className = 'lm-mk'; el.textContent = it.l.name;
     } else if (it.kind === 'dim') {
       el = document.createElement('div'); el.className = 'pano-dim';
+    } else if (it.kind === 'oh') {
+      el = document.createElement('div'); el.className = 'obj-h ' + it.hd.kind; el._hd = it.hd;
+      el.title = { v: 'Sommet : glisser (Maj = vertical)', e: 'Arête : glisser (Maj = vertical)', top: 'Hauteur de l\'objet : glisser vers le haut ou le bas', base: 'Déplacer l\'objet' }[it.hd.kind];
+      el.addEventListener('pointerdown', ev => this.dragHandle(ev, el, el._hd));
     } else if (it.kind === 'cand') {
       el = document.createElement('div'); el.className = 'calib-dot ' + it.cand.kind;
       el.title = it.cand.name ? 'Repère : ' + it.cand.name : (it.cand.kind === 'sol' ? 'Angle au pied du mur' : 'Angle en tête de mur');
@@ -484,6 +491,79 @@ export class Pano {
       const moved = Math.hypot(e.clientX - ev.clientX, e.clientY - ev.clientY) > 4;
       if (moved) { const { lon, lat } = this.dirAt(e.clientX, e.clientY); this.setCalib(cand, lon, lat); }
     };
+    el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
+  }
+
+  // ---------------------------------------------------------------- Retouche d'un objet 3D dans la photo
+  dbl(e) {
+    if (!this.pp || this.mode === 'releve' || this.mode === 'calage' || this.mode === 'objet') return;
+    const r = this.renderer.domElement.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null;
+    for (const v of this.p.volumes) for (const part of volParts(v)) {
+      const W = part.verts.map(q => toWorld(v, q));
+      for (const [a, b] of partEdges(part)) {
+        const A = this.projW(W[a]), B = this.projW(W[b]); if (!A || !B) continue;
+        const d = segD(mx, my, A, B); if (d < 14 && (!best || d < best.d)) best = { d, v };
+      }
+    }
+    if (best) this.app.enterPanoObject(best.v.id);
+    else if (this.mode === 'objedit') this.app.exitPanoObject();
+  }
+  projW(W) { const ll = worldToLonLat(this.pp, W); return this.project(ll.lon, ll.lat, 1.6); }
+  objVol() { return this.p.volumes.find(v => v.id === this.objId); }
+  // poignées : sommets (fusionnés par position), milieux d'arêtes, dessus, base
+  objHandles() {
+    const v = this.objVol(); if (!v) return [];
+    const key = (W) => `${Math.round(W.x * 1000)},${Math.round(W.y * 1000)},${Math.round(W.z * 1000)}`;
+    const verts = new Map(), edges = new Map();
+    let maxY = -Infinity, sx = 0, sy = 0, n = 0;
+    for (const part of v.parts) part.verts.forEach(q => { maxY = Math.max(maxY, q[1]); });
+    for (const part of v.parts) {
+      const W = part.verts.map(q => toWorld(v, q));
+      W.forEach((w, i) => { const k = key(w); if (!verts.has(k)) verts.set(k, { kind: 'v', W: w, refs: [] }); verts.get(k).refs.push([part, i]); sx += w.x; sy += w.y; n++; });
+      for (const [a, b] of partEdges(part)) { const k = [key(W[a]), key(W[b])].sort().join('|'); if (!edges.has(k)) edges.set(k, { kind: 'e', W: { x: (W[a].x + W[b].x) / 2, y: (W[a].y + W[b].y) / 2, z: (W[a].z + W[b].z) / 2 }, ends: [key(W[a]), key(W[b])] }); }
+    }
+    const out = [...verts.entries()].map(([k, h]) => ({ ...h, key: k }));
+    for (const [k, e] of edges) out.push({ ...e, key: 'e' + k, refs: e.ends.flatMap(x => verts.get(x)?.refs || []) });
+    const top = { kind: 'top', key: 'top', W: { x: sx / n, y: sy / n, z: v.elev + maxY }, refs: [] };
+    for (const part of v.parts) part.verts.forEach((q, i) => { if (q[1] > maxY - 1e-3) top.refs.push([part, i]); });
+    out.push(top, { kind: 'base', key: 'base', W: { x: v.x, y: v.y, z: v.elev }, refs: [] });
+    return out;
+  }
+  // direction de la souris → point du plan à la hauteur z (glissement horizontal) ou hauteur sur une verticale
+  planeAt(lon, lat, z) {
+    const pp = this.pp, d = [Math.cos(lon) * Math.cos(lat), Math.sin(lat), Math.sin(lon) * Math.cos(lat)];
+    const dy = z - pp.camHeight; if (Math.abs(d[1]) < 1e-4 || dy / d[1] <= 0) return null;
+    const t = dy / d[1], lx = d[0] * t, lz = d[2] * t, c = Math.cos(pp.yaw), s = Math.sin(pp.yaw);
+    return { x: pp.x + lx * c - lz * s, y: pp.y + lx * s + lz * c };
+  }
+  heightAt(lat, W) { const r = Math.hypot(W.x - this.pp.x, W.y - this.pp.y); return this.pp.camHeight + r * Math.tan(lat); }
+  dragHandle(ev, el, hd) {
+    ev.preventDefault(); ev.stopPropagation(); el.setPointerCapture(ev.pointerId);
+    const v = this.objVol(); if (!v) return;
+    this.app.commit(); this._dragging = true; el.classList.add('drag');
+    const orig = v.parts.map(p => p.verts.map(q => q.slice())), o = { x: v.x, y: v.y };
+    const vertical = hd.kind === 'top' || ev.shiftKey;
+    const mv = (e) => {
+      const { lon, lat } = this.dirAt(e.clientX, e.clientY);
+      v.parts.forEach((p, k) => p.verts = orig[k].map(q => q.slice()));
+      if (vertical) {
+        const z = this.heightAt(lat, hd.W), dz = z - hd.W.z;
+        for (const [part, i] of hd.refs) part.verts[i][1] = Math.max(0, part.verts[i][1] + dz);
+      } else {
+        const P = this.planeAt(lon, lat, hd.W.z); if (!P) return;
+        const dx = P.x - hd.W.x, dy = P.y - hd.W.y;
+        if (hd.kind === 'base') { v.x = +(o.x + dx).toFixed(3); v.y = +(o.y + dy).toFixed(3); }
+        else for (const [part, i] of hd.refs) {
+          const k = v.parts.indexOf(part), w = toWorld({ ...v, x: o.x, y: o.y }, orig[k][i]);
+          const L = toLocal({ ...v, x: o.x, y: o.y }, { x: w.x + dx, y: w.y + dy, z: w.z });
+          part.verts[i] = [L[0], orig[k][i][1], L[2]];
+        }
+      }
+      this.buildOverlay();
+      const r = this.layer.getBoundingClientRect(); el.style.left = (e.clientX - r.left) + 'px'; el.style.top = (e.clientY - r.top) + 'px';
+    };
+    const up = () => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); this._dragging = false; el.classList.remove('drag'); this.app.changed(); };
     el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
   }
 
@@ -522,6 +602,7 @@ export class Pano {
 }
 
 // Redresse un polygone : angles droits par rapport au premier mur
+function segD(px, py, a, b) { const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy || 1; let t = ((px - a.x) * dx + (py - a.y) * dy) / L; t = Math.max(0, Math.min(1, t)); return Math.hypot(px - a.x - t * dx, py - a.y - t * dy); }
 const fmtLen = (v) => (Math.round(v * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 }) + ' m';
 
 function orthogonalize(pts) {

@@ -32,7 +32,7 @@ export function prismPart(w, h, d, o = [0, 0, 0], color = null) {
 export function legacyParts(v) {
   return v.kind === 'cyl' ? [cylPart(v.w / 2, v.h, [0, 0, 0], 24)] : [boxPart(v.w, v.h, v.d)];
 }
-export const volParts = (v) => v.parts?.length ? v.parts : legacyParts(v);
+export const volParts = (v) => (v.parts?.length || v.kind === 'group') ? (v.parts || []) : legacyParts(v);
 
 // ------------------------------------------------------------------ Outils géométriques
 export const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -133,4 +133,81 @@ export function cleanPart(part) {
 }
 export function clonePart(part, offset = [0, 0, 0]) {
   return { ...JSON.parse(JSON.stringify(part)), id: uid('pt'), verts: part.verts.map(q => add(q, offset)) };
+}
+
+// ------------------------------------------------------------------ Tracé (façon SketchUp)
+export const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const norm3 = (a) => { const L = len(a) || 1; return [a[0] / L, a[1] / L, a[2] / L]; };
+const same = (a, b) => len(sub(a, b)) < 1e-4;
+
+// Forme plane (une seule face) dont la normale suit `n` ; pousser/tirer en fait un volume
+export function flatPart(pts, n, name = 'Forme') {
+  const verts = pts.map(q => q.slice()), face = verts.map((_, i) => i);
+  if (dot(faceNormal(verts, face), n) < 0) face.reverse();
+  return { id: uid('pt'), name, color: null, verts, faces: [face] };
+}
+// Insère un point sur l'arête a-b (dans toutes les faces qui la contiennent) ; renvoie l'indice du sommet
+export function insertOnEdge(part, a, b, p) {
+  if (same(part.verts[a], p)) return a;
+  if (same(part.verts[b], p)) return b;
+  const m = part.verts.push(p.slice()) - 1;
+  for (const f of part.faces) for (let k = 0; k < f.length; k++) {
+    const u = f[k], w = f[(k + 1) % f.length];
+    if ((u === a && w === b) || (u === b && w === a)) { f.splice(k + 1, 0, m); break; }
+  }
+  return m;
+}
+// Divise une arête en n segments égaux
+export function divideEdge(part, a, b, n) {
+  const A = part.verts[a].slice(), B = part.verts[b].slice(); let prev = a;
+  const ids = [];
+  for (let k = 1; k < n; k++) { const t = k / n; ids.push(insertOnEdge(part, prev, b, [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t])); prev = ids.at(-1); }
+  return ids;
+}
+// Coupe la face fi par une ligne (ou une polyligne) allant d'un point du bord à un autre point du bord
+// ctxA / ctxB : { vertex } ou { edge:[a,b], p } ; inner : points intermédiaires (dans la face)
+export function splitFaceByChain(part, fi, ctxA, ctxB, inner = []) {
+  const vid = (c) => c.vertex != null ? c.vertex : insertOnEdge(part, c.edge[0], c.edge[1], c.p);
+  const ia = vid(ctxA), ib = vid(ctxB);
+  if (ia === ib) return false;
+  const F = part.faces[fi], n = F.length;
+  const i1 = F.indexOf(ia), i2 = F.indexOf(ib);
+  if (i1 < 0 || i2 < 0) return false;
+  const mid = inner.map(p => part.verts.push(p.slice()) - 1);
+  // si les deux points sont voisins sur le contour et sans point intermédiaire, rien à couper
+  if (!mid.length && (Math.abs(i1 - i2) === 1 || Math.abs(i1 - i2) === n - 1)) return false;
+  const walk = (s, e) => { const out = []; let k = s; for (; ;) { out.push(F[k]); if (k === e) break; k = (k + 1) % n; } return out; };
+  const f1 = walk(i1, i2).concat(mid.slice().reverse());
+  const f2 = walk(i2, i1).concat(mid);
+  if (f1.length < 3 || f2.length < 3) return false;
+  part.faces[fi] = f1; part.faces.push(f2);
+  return true;
+}
+// Gomme une arête entre deux faces coplanaires : les deux faces fusionnent
+export function mergeFacesOnEdge(part, a, b) {
+  const has = (f, u, w) => { for (let k = 0; k < f.length; k++) if (f[k] === u && f[(k + 1) % f.length] === w) return k; return -1; };
+  const i1 = part.faces.findIndex(f => has(f, a, b) >= 0), i2 = part.faces.findIndex(f => has(f, b, a) >= 0);
+  if (i1 < 0 || i2 < 0 || i1 === i2) return 'aucune';
+  const n1 = faceNormal(part.verts, part.faces[i1]), n2 = faceNormal(part.verts, part.faces[i2]);
+  if (dot(n1, n2) < 0.999) return 'non-coplanaires';
+  const rot = (f, start) => f.slice(start).concat(f.slice(0, start));
+  const f1 = part.faces[i1], f2 = part.faces[i2];
+  const r1 = rot(f1, (has(f1, a, b) + 1) % f1.length); // commence en b, finit en a
+  const r2 = rot(f2, (has(f2, b, a) + 1) % f2.length); // commence en a, finit en b
+  const merged = r1.concat(r2.slice(1, -1));
+  part.faces[i1] = merged; part.faces.splice(i2, 1);
+  return 'ok';
+}
+// Arc de cercle de A à B, dont la flèche (distance du milieu de la corde au sommet de l'arc) vaut s, dans le plan de normale n
+export function arcPoints(A, B, s, n, segs = 12) {
+  const c = sub(B, A), L = len(c); if (L < 1e-6 || Math.abs(s) < 1e-4) return [A, B];
+  const ex = scale(c, 1 / L), ey = norm3(cross(n, ex));
+  const cx = L / 2, cy = (s * s - L * L / 4) / (2 * s), R = Math.hypot(cx, cy);
+  const ta = Math.atan2(-cy, -cx), tb = Math.atan2(-cy, L - cx), tp = Math.atan2(s - cy, 0);
+  const tw = (x) => (x % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+  const d = tw(tb - ta), sweep = tw(tp - ta) < d ? d : d - 2 * Math.PI;
+  const out = [];
+  for (let k = 0; k <= segs; k++) { const t = ta + sweep * k / segs; const x = cx + R * Math.cos(t), y = cy + R * Math.sin(t); out.push(add(A, add(scale(ex, x), scale(ey, y)))); }
+  return out;
 }

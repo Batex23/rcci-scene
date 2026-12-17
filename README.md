@@ -23,11 +23,20 @@ Il fonctionne entièrement dans le navigateur : aucune installation, aucune donn
 - Vue en coupe à 1,10 m, murs semi-transparents, vues enregistrées.
 - Les épingles des photos 360° sont projetées sur la maquette.
 
-### Objets 3D (façon SketchUp)
-- **Double-clic sur un objet** : il est isolé (comme un groupe SketchUp), le reste de la scène est estompé.
-- Sélection de **faces, arêtes, sommets** ou de la pièce entière (double-clic) ; **pousser/tirer** une face (P), **Ctrl + pousser/tirer** pour extruder une nouvelle partie, distance exacte tapée au clavier puis Entrée.
-- Déplacer (G), pivoter (R), mettre à l'échelle (S) n'importe quelle sélection ; couper une face en deux pour créer du détail.
-- Objets composés de plusieurs pièces (blocs, cylindres, prismes), chacune avec sa couleur : téléviseur, meuble, poutre, véhicule…
+### Modélisation 3D (façon SketchUp / Blender)
+- **Palette d'outils en bas de la vue 3D** : Sélection (Espace), Ligne (L), Arc (A), Rectangle (R), Cercle (C), Pousser/tirer (P), Déplacer (M), Pivoter (Q), Échelle (S), Diviser (D), Gomme (E). Le panneau de gauche ne garde que la caméra et Annuler/Rétablir.
+- **Tracer directement dans la maquette** : un premier clic au sol crée un nouvel objet ; un clic sur un objet existant le modifie. Accroches façon SketchUp : extrémité, milieu, sur l'arête, axes rouge/vert/bleu, parallèle/perpendiculaire au bord, sur la face.
+- **Ligne** : une boucle fermée crée une face ; une ligne qui va d'un bord à l'autre d'une face la **coupe en deux**. Double-clic ou Entrée pour finir.
+- **Rectangle / cercle / arc** : dimensions tapées au clavier pendant le tracé (« 1,2;0,6 », rayon « 0,25 », flèche de l'arc).
+- **Pousser/tirer** : glisser ou clic-clic, puis taper la distance exacte ; Ctrl pour extruder une nouvelle partie.
+- **Déplacer** sommets, arêtes, faces ou pièces (façon Blender) ; **Ctrl + Déplacer = copie**, puis **« *3 »** pour 3 copies à intervalle régulier ou **« /3 »** pour 3 copies réparties sur la distance.
+- **Diviser** une arête en n segments (« /4 » au clavier ou champ de la palette) ; **Gomme** sur une arête pour fusionner deux faces du même plan.
+- **Double-clic sur un objet** : il est isolé comme un groupe SketchUp ; « Terminer l'objet » ou Échap pour sortir. + Bloc, + Cylindre, + Prisme pour composer téléviseur, meuble, poutre, véhicule…
+
+### Retouche d'un objet dans la photo 360°
+- **Double-clic sur les arêtes d'un objet** dans la vue 360° (photo calée) : l'objet passe en rouge avec des poignées.
+- Ronds blancs = sommets, carrés = milieux d'arêtes, rond orange = hauteur, carré bleu = tout l'objet. **Maj** pendant le glissement = déplacement vertical.
+- On fait coïncider l'objet avec la photo, puis Échap, double-clic dans le vide ou « Terminer ». « Modifier en 3D » ouvre l'objet dans la vue 3D.
 
 ### Photos 360°
 - Points de prise de vue **placés à l'avance** sur le plan (P1, P2…), photo associée ensuite (format équirectangulaire 2:1 : Ricoh Theta, Insta360…).

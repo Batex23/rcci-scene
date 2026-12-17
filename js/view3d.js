@@ -5,6 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { DAMAGE, dist } from './model.js';
 import { panoDir } from './pano.js';
+import { Modeler } from './model3d.js';
 import { volParts, legacyParts, partEdges, faceNormal, faceCenter, faceArea, extrudeFace, splitFace, syncDims, scaleParts, boxPart, cylPart, prismPart, clonePart, bbox, len, sub } from './mesh.js';
 
 const SEL = '#CE0019', HOV = '#FF8A00';
@@ -56,6 +57,7 @@ export class View3D {
     this.mode = 'edit';
     this.edit = null; // { volId, tool, sel, hover }
     this.ray = new THREE.Raycaster();
+    this.mod = new Modeler(this, app);
     this._bind();
     new ResizeObserver(() => this.resize()).observe(host);
     this.dirty = true;
@@ -77,14 +79,14 @@ export class View3D {
     let downAt = null;
     el.addEventListener('pointerdown', e => {
       downAt = { x: e.clientX, y: e.clientY, gizmo: !!this.tc.object && this.tc.axis != null };
-      if (this.edit && this.edit.tool === 'push' && e.button === 0) this.pushStart(e);
+      if (!downAt.gizmo && this.mod.down(e)) return;
     });
     el.addEventListener('pointermove', e => {
-      if (this.push) { this.pushMove(e); return; }
+      if (!this.tc.dragging && this.mod.move(e)) return;
       if (this.edit && !this.tc.dragging) { const h = this.pick(e); const k = JSON.stringify(h); if (k !== this._hk) { this._hk = k; this.edit.hover = h; this.updateHighlights(); } }
     });
     el.addEventListener('pointerup', e => {
-      if (this.push) { this.pushEnd(); return; }
+      if (!downAt?.gizmo && this.mod.up(e)) return;
       if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
       if (this.tc.dragging || e.button !== 0 || downAt.gizmo) return;
       this.ray.setFromCamera(this.ndc(e), this.camera); this.ray.far = 500;
@@ -106,6 +108,7 @@ export class View3D {
       this.app.select(u.type, u.id);
     });
     el.addEventListener('dblclick', e => {
+      if (this.mod.isModeling()) { if (this.mod.d?.pts) { this.mod.d = null; this.mod.clearPreview(); } return; }
       this.ray.setFromCamera(this.ndc(e), this.camera);
       if (this.edit) {
         const h = this.pick(e);
@@ -118,23 +121,13 @@ export class View3D {
       if (o?.userData?.type === 'volume') this.enterGroup(o.userData.id);
     });
     window.addEventListener('keydown', e => {
-      if (!this.active || e.target.closest('input,textarea,select,[contenteditable]')) return;
-      if (this.edit) {
-        if (this.lastPush && (/^[0-9.,-]$/.test(e.key) || (e.key === 'Backspace' && this.typed))) { this.typed = (e.key === 'Backspace' ? (this.typed || '').slice(0, -1) : (this.typed || '') + e.key); this.showVcb(this.typed, true); e.preventDefault(); return; }
-        if (e.key === 'Enter' && this.typed) { this.applyTypedPush(); e.preventDefault(); return; }
-        if (e.key === 'Escape') { if (this.edit.sel) { this.edit.sel = null; this.afterEditSelect(); } else this.exitGroup(); return; }
-        if (e.key === 'p' || e.key === 'P') this.setEditTool('push');
-        if (e.key === ' ') { this.setEditTool('select'); e.preventDefault(); }
-        if (e.key === 'g' || e.key === 'G') this.setEditTool('move', 'translate');
-        if (e.key === 'r' || e.key === 'R') this.setEditTool('move', 'rotate');
-        if (e.key === 's' || e.key === 'S') this.setEditTool('move', 'scale');
-        if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelection(); e.preventDefault(); }
-        return;
-      }
-      if (e.key === 'g' || e.key === 'G') this.tc.setMode('translate');
-      if (e.key === 'r' || e.key === 'R') this.tc.setMode('rotate');
-      if (e.key === 's' || e.key === 'S') this.tc.setMode('scale');
-      if ((e.key === 'Delete' || e.key === 'Backspace') && this.app.sel) { this.app.deleteSel(); e.preventDefault(); }
+      if (!this.active || e.target.closest('input,textarea,select,[contenteditable]') || document.querySelector('.modal-back')) return;
+      if (this.mod.key(e)) { e.preventDefault(); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const K = { ' ': 'select', l: 'line', a: 'arc', r: 'rect', c: 'circle', p: 'push', m: 'move', g: 'move', q: 'rotate', s: 'scale', e: 'erase', d: 'divide' }[e.key.toLowerCase()];
+      if (K) { this.mod.setTool(K); e.preventDefault(); return; }
+      if (e.key === 'Escape') { if (this.edit) { if (this.edit.sel) { this.edit.sel = null; this.afterEditSelect(); } else this.exitGroup(); } else this.mod.setTool('select'); return; }
+      if (e.key === 'Delete' || e.key === 'Backspace') { if (this.edit) this.deleteSelection(); else if (this.app.sel) this.app.deleteSel(); e.preventDefault(); }
     });
   }
   hitUser(e) {
@@ -313,16 +306,21 @@ export class View3D {
   // ---------------------------------------------------------------- Édition d'un objet isolé (groupe)
   vol() { return this.p.volumes.find(v => v.id === this.edit?.volId); }
   part(id) { return this.vol()?.parts.find(p => p.id === id); }
-  enterGroup(volId) {
+  enterGroup(volId, { keepTool = false } = {}) {
     const v = this.p.volumes.find(x => x.id === volId); if (!v) return;
-    if (!v.parts?.length) { this.app.commit(); v.parts = legacyParts(v); v.kind = 'group'; }
+    if (!v.parts?.length && v.kind !== 'group') { this.app.commit(); v.parts = legacyParts(v); v.kind = 'group'; }
+    v.parts ||= [];
     this.edit = { volId, tool: 'select', sel: null, hover: null };
+    if (!keepTool) this.mod.setTool('select'); else this.mod.setTool(this.mod.tool);
     this.tc.detach(); this.lastPush = null; this.typed = '';
     this.app.sel = { type: 'volume', id: volId };
     this.rebuild(); this.app.onGroupChange?.();
   }
   exitGroup() {
-    const v = this.vol(); if (v) syncDims(v);
+    const v = this.vol();
+    if (v && !v.parts?.length) this.p.volumes = this.p.volumes.filter(x => x !== v);
+    else if (v) syncDims(v);
+    this.mod.d = null; this.mod.clearPreview(); this.mod.setTool('select');
     this.edit = null; this.tc.detach(); this.hl.clear(); this.lastPush = null; this.showVcb(null);
     this.app.changed(); this.app.onGroupChange?.();
   }
@@ -408,6 +406,7 @@ export class View3D {
     if (E.hover && JSON.stringify(E.hover) !== JSON.stringify(E.sel)) draw(E.hover, HOV, false);
     draw(E.sel, SEL, true);
     // contour de l'objet isolé
+    if (!v.parts.length) return;
     const b = bbox(v.parts), box = new THREE.Box3(new THREE.Vector3(...b.mn), new THREE.Vector3(...b.mx));
     const helper = new THREE.Box3Helper(box, 0x16769F); helper.applyMatrix4(M); helper.material.transparent = true; helper.material.opacity = .5; hl.add(helper);
   }
